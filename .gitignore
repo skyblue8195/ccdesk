@@ -1,0 +1,39 @@
+# Dependencies & build outputs
+node_modules/
+out/
+dist/
+release/
+release*/
+*.exe
+*.msi
+*.dmg
+*.AppImage
+
+# Local caches, logs & TypeScript build info
+*.log
+.tsbuildinfo
+*.tsbuildinfo
+.env
+.env.*
+.DS_Store
+Thumbs.db
+
+# Local acceptance / probe / IDE working directories
+.acceptance-cwd*/
+.probe*/
+.smoke*/
+.workbuddy/
+.claude/
+.codex/
+shots-local/
+HANDOVER.md
+docs/acceptance/
+docs/screenshots/
+
+# Local machine-specific probe scripts
+scripts/extract-cli-contract.mjs
+scripts/probe-blank-auth-helper.mjs
+scripts/probe-env-precedence.mjs
+scripts/probe-helper-runner.mjs
+scripts/probe-provider-*.mjs
+scripts/verify-slug.mjs

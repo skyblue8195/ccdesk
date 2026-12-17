@@ -1,0 +1,177 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { IPC, MAX_INPUT_CHUNK } from '../shared/ipc'
+import type {
+  AppSettings,
+  CliInfo,
+  HistoryEntry,
+  IpcResult,
+  ProviderInfo,
+  SessionMeta,
+  SessionStatus
+} from '../shared/types'
+
+/**
+ * The ONLY surface exposed to the renderer.
+ *
+ * Design rules enforced here:
+ *  - No Node APIs, no shell, no `require` reachable from the page.
+ *  - Every invite handler validates argument shape/type/length before forwarding.
+ *  - Push events are delivered through a small subscribe API; the renderer never
+ *    touches `ipcRenderer` directly.
+ */
+
+function asString(v: unknown, max = 4096): string {
+  if (typeof v !== 'string') return ''
+  return v.length > max ? v.slice(0, max) : v
+}
+
+function asInt(v: unknown, fallback: number): number {
+  const n = typeof v === 'number' ? v : Number(v)
+  return Number.isFinite(n) ? Math.trunc(n) : fallback
+}
+
+const api = {
+  // ---------------------------------------------------------------- app / cli
+  appInfo: (): Promise<IpcResult<Record<string, unknown>>> => ipcRenderer.invoke(IPC.appInfo),
+  detectCli: (): Promise<IpcResult<CliInfo>> => ipcRenderer.invoke(IPC.cliDetect),
+  restartCli: (): Promise<IpcResult<{ exe: string | null; baseArgs: string[] }>> =>
+    ipcRenderer.invoke(IPC.cliRestart),
+
+  // ---------------------------------------------------------------- settings
+  getSettings: (): Promise<IpcResult<AppSettings>> => ipcRenderer.invoke(IPC.settingsGet),
+  patchSettings: (
+    patch: Partial<AppSettings>
+  ): Promise<IpcResult<AppSettings>> => ipcRenderer.invoke(IPC.settingsPatch, patch),
+
+  // ---------------------------------------------------------------- sessions
+  listSessions: (): Promise<IpcResult<SessionMeta[]>> => ipcRenderer.invoke(IPC.sessionsList),
+  createSession: (req: { cwd: string; title?: string }): Promise<IpcResult<SessionMeta>> => {
+    const cwd = asString(req?.cwd, 1024)
+    if (!cwd) return Promise.resolve({ ok: false, error: '缺少工作目录' })
+    return ipcRenderer.invoke(IPC.sessionCreate, { cwd, title: asString(req?.title, 120) })
+  },
+  ensureSession: (id: string, cols: number, rows: number): Promise<IpcResult<unknown>> =>
+    ipcRenderer.invoke(IPC.sessionEnsure, {
+      id: asString(id, 128),
+      cols: Math.max(20, Math.min(500, asInt(cols, 100))),
+      rows: Math.max(5, Math.min(300, asInt(rows, 30)))
+    }),
+  attachSession: (
+    id: string
+  ): Promise<IpcResult<{ backlog: string; trimmed: boolean; status: SessionStatus }>> =>
+    ipcRenderer.invoke(IPC.sessionAttach, { id: asString(id, 128) }),
+  detachSession: (id: string): Promise<IpcResult<boolean>> =>
+    ipcRenderer.invoke(IPC.sessionDetach, { id: asString(id, 128) }),
+  updateSessionMeta: (req: {
+    id: string
+    title?: string
+    pinned?: boolean
+    archived?: boolean
+    taskTitle?: string
+    taskDone?: boolean
+  }): Promise<IpcResult<SessionMeta>> =>
+    ipcRenderer.invoke(IPC.sessionUpdateMeta, {
+      id: asString(req?.id, 128),
+      ...(typeof req?.title === 'string' ? { title: asString(req.title, 120) } : {}),
+      ...(typeof req?.pinned === 'boolean' ? { pinned: req.pinned } : {}),
+      ...(typeof req?.archived === 'boolean' ? { archived: req.archived } : {}),
+      ...(typeof req?.taskTitle === 'string' ? { taskTitle: asString(req.taskTitle, 120) } : {}),
+      ...(typeof req?.taskDone === 'boolean' ? { taskDone: req.taskDone } : {})
+    }),
+  stopSession: (id: string): Promise<IpcResult<{ stopped: boolean }>> =>
+    ipcRenderer.invoke(IPC.sessionStop, { id: asString(id, 128) }),
+  removeSession: (id: string): Promise<IpcResult<boolean>> =>
+    ipcRenderer.invoke(IPC.sessionRemove, { id: asString(id, 128) }),
+  restoreSession: (req: {
+    claudeSessionId: string
+    cwd: string
+    title?: string
+  }): Promise<IpcResult<SessionMeta>> =>
+    ipcRenderer.invoke(IPC.sessionRestore, {
+      claudeSessionId: asString(req?.claudeSessionId, 64),
+      cwd: asString(req?.cwd, 1024),
+      title: asString(req?.title, 120)
+    }),
+
+  // ---------------------------------------------------------------- history
+  listHistory: (): Promise<IpcResult<HistoryEntry[]>> => ipcRenderer.invoke(IPC.historyList),
+
+  // ---------------------------------------------------------------- model
+  getModel: (id: string): Promise<IpcResult<unknown>> =>
+    ipcRenderer.invoke(IPC.modelGet, { id: asString(id, 128) }),
+  openModelSelector: (id: string): Promise<IpcResult<boolean>> =>
+    ipcRenderer.invoke(IPC.modelOpenSelector, { id: asString(id, 128), confirm: true }),
+
+  // ---------------------------------------------------------------- providers (运营商)
+  listProviders: (): Promise<IpcResult<ProviderInfo[]>> => ipcRenderer.invoke(IPC.providersList),
+  bindProvider: (req: {
+    id: string
+    providerId: string
+    model?: string
+  }): Promise<IpcResult<unknown>> =>
+    ipcRenderer.invoke(IPC.sessionBindProvider, {
+      id: asString(req?.id, 128),
+      providerId: asString(req?.providerId, 64),
+      model: asString(req?.model, 120)
+    }),
+
+  // ---------------------------------------------------------------- transcript
+  getTranscript: (id: string): Promise<IpcResult<unknown>> =>
+    ipcRenderer.invoke(IPC.transcriptGet, { id: asString(id, 128) }),
+
+  // ---------------------------------------------------------------- terminal io
+  writePty: (id: string, data: string): Promise<IpcResult<boolean>> => {
+    const sid = asString(id, 128)
+    if (typeof data !== 'string' || data.length === 0) {
+      return Promise.resolve({ ok: false, error: '空输入' })
+    }
+    if (data.length > MAX_INPUT_CHUNK) {
+      return Promise.resolve({ ok: false, error: '输入过长' })
+    }
+    return ipcRenderer.invoke(IPC.ptyWrite, { id: sid, data })
+  },
+  resizePty: (id: string, cols: number, rows: number): Promise<IpcResult<boolean>> =>
+    ipcRenderer.invoke(IPC.ptyResize, {
+      id: asString(id, 128),
+      cols: Math.max(20, Math.min(500, asInt(cols, 100))),
+      rows: Math.max(5, Math.min(300, asInt(rows, 30)))
+    }),
+
+  // ---------------------------------------------------------------- dialogs / shell
+  pickDirectory: (): Promise<IpcResult<string | null>> => ipcRenderer.invoke(IPC.dirPick),
+  pickExecutable: (): Promise<IpcResult<string | null>> =>
+    ipcRenderer.invoke(IPC.dirPickFile, { kind: 'executable' }),
+  openPath: (p: string): Promise<IpcResult<boolean>> =>
+    ipcRenderer.invoke(IPC.shellOpenPath, { path: asString(p, 1024) }),
+  openExternal: (url: string): Promise<IpcResult<boolean>> =>
+    ipcRenderer.invoke(IPC.shellOpenExternal, { url: asString(url, 2048) }),
+  revealLogs: (): Promise<IpcResult<boolean>> => ipcRenderer.invoke(IPC.logsReveal),
+  diag: (): Promise<IpcResult<Record<string, unknown>>> => ipcRenderer.invoke(IPC.diagGet),
+
+  // ---------------------------------------------------------------- events
+  onPtyData: (cb: (p: { id: string; data: string }) => void): (() => void) =>
+    subscribe(IPC.evtPtyData, cb),
+  onPtyExit: (cb: (p: { id: string; exitCode: number }) => void): (() => void) =>
+    subscribe(IPC.evtPtyExit, cb),
+  onSessionStatus: (cb: (s: SessionMeta) => void): (() => void) =>
+    subscribe(IPC.evtSessionStatus, cb),
+  onModelChanged: (cb: (p: { id: string; view: unknown }) => void): (() => void) =>
+    subscribe(IPC.evtModelChanged, cb),
+  onCliChanged: (cb: (info: CliInfo) => void): (() => void) => subscribe(IPC.evtCliChanged, cb)
+}
+
+function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
+  const listener = (_e: IpcRendererEvent, payload: T): void => {
+    try {
+      cb(payload)
+    } catch {
+      /* never let a renderer callback break the bridge */
+    }
+  }
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
+export type ClaudeDeskApi = typeof api
+
+contextBridge.exposeInMainWorld('claudeDesk', api)

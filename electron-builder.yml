@@ -1,0 +1,50 @@
+appId: com.claudedesk.app
+productName: ClaudeDesk
+copyright: "ClaudeDesk - local shell for Claude Code CLI"
+
+directories:
+  output: release
+  buildResources: build
+
+# node-pty 1.1.0 is an N-API (ABI-stable) module that ships complete
+# win32-x64 prebuilds (prebuilds/win32-x64/{pty,conpty}.node + winpty.dll).
+# Its loader (lib/utils.js) resolves 'build/Release' -> 'build/Debug' ->
+# 'prebuilds/<platform>-<arch>', so no per-Electron-ABI rebuild is required.
+# Disabling the rebuild avoids a hard failure on machines without the
+# Visual Studio C++ build toolchain.
+npmRebuild: false
+nodeGypRebuild: false
+
+files:
+  - out/**/*
+  - package.json
+  - "!**/*.map"
+
+asar: true
+asarUnpack:
+  - "**/node_modules/node-pty/**"
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: false
+  createStartMenuShortcut: false
+  shortcutName: ClaudeDesk
+  artifactName: ClaudeDesk-Setup-${version}-x64.${ext}
+
+portable:
+  artifactName: ClaudeDesk-Portable-${version}-x64.${ext}
+
+compression: normal
