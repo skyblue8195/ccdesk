@@ -682,8 +682,10 @@ TodoWrite 状态映射（未知状态标 `unknown`）。
 
 ### 13.4 注意事项
 
-- **打包版与开发版的设置文件是两个目录**：打包 exe 的 `userData` 是 `%APPDATA%\ClaudeDesk`，
-  `electron .`（开发/`--app .`）的是 `%APPDATA%\claudedesk`。验收脚本用 `app:info` 自报的 `userData`
+- **打包版与开发版用的是同一个设置目录**：`app.getPath('userData')` 由 `package.json` 的 `name`
+  决定，打包 exe 与 `electron .`（开发 / `--app .`）都落在 `%APPDATA%\claudedesk`
+  （Windows 路径大小写不敏感，`%APPDATA%\ClaudeDesk` 是同一个目录；实测见 `dsh-layout-accept` L0 的
+  `userData=C:\Users\admin\AppData\Roaming\claudedesk`）。验收脚本用 `app:info` 自报的 `userData`
   定位设置文件，并在收尾把主题/面板宽度/页签/默认视图恢复到本轮开始时的值。
 - **验收不消耗模型额度**：全部套件只做本地输入（不回车提交提示词）或 CLI 本地命令（`/cost` `/help` 等），
   真实网络请求只有配置中心里的运营商连通性测试（由用户主动触发）。

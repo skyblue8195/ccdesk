@@ -52,7 +52,7 @@
 | 双击打开主窗、无额外终端黑窗 | 通过 | 打包为 GUI 子系统，无控制台窗口；截图 `docs/acceptance/plan04-layout-03-light-shell.png` |
 | 可在含中文、空格、括号的路径启动 | 通过 | `lifecycle-accept` 项 2：`cwd=E:\Desktop\ClaudeDesk\.验收 测试(test)目录 status=running` |
 | 单实例语义 | 通过 | `lifecycle-accept` 项 8：`procsBefore=4 procsAfter=4 secondExitCode=0`；`taskview-accept` T4 同结论 |
-| 四区外壳在该 exe 上真实渲染 | 通过 | `dsh-layout-accept` L0：`version=0.2.0`、`userData=%APPDATA%\ClaudeDesk`、L1 四区就位、`overflow=0px` |
+| 四区外壳在该 exe 上真实渲染 | 通过 | `dsh-layout-accept` L0：`version=0.2.0`、`userData=%APPDATA%\claudedesk`（打包版与开发版同一目录）、L1 四区就位、`overflow=0px` |
 
 证据文件：`docs/acceptance/lifecycle-results.json`、`relaunch-results.json`、`plan04-layout-results.json`
 
