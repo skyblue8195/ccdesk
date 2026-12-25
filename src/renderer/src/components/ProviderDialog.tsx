@@ -85,21 +85,27 @@ export default function ProviderDialog({
             <div className="prov-models">
               {p.models.map((m) => {
                 const active = isCurrent && m.id === currentModel
+                const denied = m.available === false
                 return (
                   <button
                     key={m.id}
-                    className={'model-chip' + (active ? ' active' : '')}
-                    disabled={busy || !p.credentialPresent || (live && isCurrent)}
+                    className={'model-chip' + (active ? ' active' : '') + (denied ? ' readonly' : '')}
+                    disabled={busy || !p.credentialPresent || (live && isCurrent) || denied}
                     title={
                       m.name +
                       '（' +
                       m.id +
                       '）' +
-                      (live && isCurrent ? ' · 运行中不可切换，请先停止会话' : '')
+                      (denied
+                        ? ' · ' + (m.unavailableReason || '当前不可用')
+                        : live && isCurrent
+                          ? ' · 运行中不可切换，请先停止会话'
+                          : '')
                     }
                     onClick={() => onPick(p.id, m.id)}
                   >
                     {m.name}
+                    {denied && <span className="tag warn"> 不可用</span>}
                   </button>
                 )
               })}

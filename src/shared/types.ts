@@ -60,6 +60,10 @@ export interface SessionMeta {
 export interface ProviderModel {
   id: string
   name: string
+  /** False when the operator's Anthropic endpoint refused this model for the stored key. */
+  available?: boolean
+  /** Non-secret reason shown when `available` is false. */
+  unavailableReason?: string
 }
 
 /**

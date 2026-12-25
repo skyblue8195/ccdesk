@@ -43,7 +43,13 @@ import { loadYaml } from './yaml'
  * Verified with a real request against the user's own key
  * (`scripts/probe-anthropic-endpoints.mjs`, POST <origin>/v1/messages):
  *   llmapi.paratera.com        -> HTTP 200, {"type":"message"}   (bindable)
- *   maas.qianwenaiapi.com      -> HTTP 404, OpenAI shape only    (NOT bindable)
+ *   maas.qianwenaiapi.com      -> /compatible-mode/v1 is OpenAI shape only,
+ *                                 but /apps/anthropic/v1/messages -> HTTP 200,
+ *                                 {"type":"message"} with the same key   (bindable)
+ *
+ * Ali (dsh provider `dashscope`) is therefore bound through its Anthropic-compatible
+ * base `<origin>/apps/anthropic`, not the OpenAI-compatible base dsh itself uses.
+ * Re-measured 2026-12-24 with models deepseek-v4.1-flash, -1017, -1214, qwen3.8-flash.
  *
  * A host is only listed here when the CLI's own protocol was actually observed to
  * work. Everything else is reported as unbindable rather than guessed at.
@@ -52,7 +58,24 @@ const ANTHROPIC_HOSTS: Record<string, { baseUrl: string; note: string }> = {
   'llmapi.paratera.com': {
     baseUrl: 'https://llmapi.paratera.com',
     note: '该端点实测支持 Anthropic Messages 协议（POST /v1/messages → 200）'
+  },
+  'maas.qianwenaiapi.com': {
+    baseUrl: 'https://maas.qianwenaiapi.com/apps/anthropic',
+    note: '该端点实测支持 Anthropic Messages 协议（POST /apps/anthropic/v1/messages → 200）'
   }
+}
+
+/**
+ * Models that exist in the user's dsh inventory but that the operator's Anthropic
+ * endpoint refuses for the stored key. They stay visible (nothing is hidden from the
+ * inventory) but cannot be picked as a binding.
+ *
+ * Measured 2026-12-24 on maas.qianwenaiapi.com/apps/anthropic: glm-5.3-flash returns
+ * HTTP 403 AccessDenied with both x-api-key and bearer auth. The other four models
+ * of the same provider answer HTTP 200.
+ */
+const MODEL_DENIED: Record<string, string> = {
+  'dashscope:glm-5.3-flash': '该密钥在此 Anthropic 端点返回 403 AccessDenied（2026-12-24 实测），无法绑定'
 }
 
 const DSH_PATCH = join(homedir(), '.dsh', 'profiles', 'desktop', 'cordis.patch.yml')
@@ -141,10 +164,18 @@ export function listProviders(force = false): ProviderInfo[] {
       }
       const override = ANTHROPIC_HOSTS[host]
       const models: ProviderModel[] = Array.isArray(pv.models)
-        ? (pv.models as RawModel[]).map((m) => ({
-            id: str(m.id),
-            name: str(m.name, str(m.id))
-          }))
+        ? (pv.models as RawModel[])
+            .map((m) => {
+              const id = str(m.id)
+              const denied = MODEL_DENIED[`${pid}:${id}`]
+              const row: ProviderModel = { id, name: str(m.name, id) }
+              if (denied) {
+                row.available = false
+                row.unavailableReason = denied
+              }
+              return row
+            })
+            .filter((m) => m.id.length > 0)
         : []
       providers.push({
         id: pid,
@@ -154,7 +185,7 @@ export function listProviders(force = false): ProviderInfo[] {
         dshBaseUrl: dshBase,
         credentialRef: ref,
         credentialPresent: !!refs[ref],
-        models: models.filter((m) => m.id.length > 0),
+        models,
         note: override
           ? override.note
           : 'dsh 使用 OpenAI 兼容端点（/chat/completions），该端点实测不支持 Anthropic Messages 协议，' +

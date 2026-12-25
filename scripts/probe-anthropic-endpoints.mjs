@@ -84,6 +84,14 @@ for (const item of providers) {
     if (root + '/v1/messages' !== base + '/v1/messages') {
       await tryUrl('origin + /v1/messages (x-api-key)', root + '/v1/messages', key, model, 'x-api-key')
     }
+    // Alibaba Cloud MaaS / Model Studio: the OpenAI-compatible base is not the
+    // Anthropic-compatible one. The latter lives at <origin>/apps/anthropic
+    // (measured 2026-12-24 against maas.qianwenaiapi.com and dashscope.aliyuncs.com).
+    if (/qianwenaiapi\.com|dashscope\.aliyuncs\.com/i.test(root)) {
+      const ali = root + '/apps/anthropic/v1/messages'
+      await tryUrl('origin + /apps/anthropic/v1/messages (x-api-key)', ali, key, model, 'x-api-key')
+      await tryUrl('origin + /apps/anthropic/v1/messages (bearer)', ali, key, model, 'bearer')
+    }
     console.log('')
   }
 }
