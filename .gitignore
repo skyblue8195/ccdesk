@@ -26,9 +26,13 @@ Thumbs.db
 .claude/
 .codex/
 shots-local/
-HANDOVER.md
-docs/acceptance/
+
+# Probe output, screenshots and raw result files stay on this machine; the one
+# acceptance document that is part of the release (ACCEPTANCE.md) is kept.
+docs/acceptance/*
+!docs/acceptance/ACCEPTANCE.md
 docs/screenshots/
+docs/plans/logs/
 
 # Local machine-specific probe scripts
 scripts/extract-cli-contract.mjs
@@ -37,3 +41,4 @@ scripts/probe-env-precedence.mjs
 scripts/probe-helper-runner.mjs
 scripts/probe-provider-*.mjs
 scripts/verify-slug.mjs
+scripts/run_cc_plans.py

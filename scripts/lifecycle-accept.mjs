@@ -32,6 +32,14 @@ import { setTimeout as sleep } from 'node:timers/promises'
 const exePath = resolve(process.argv[2] || 'release/ClaudeDesk-win-x64/ClaudeDesk.exe')
 const outIdx = process.argv.indexOf('--out')
 const outDir = resolve(outIdx >= 0 ? process.argv[outIdx + 1] : 'docs/acceptance')
+
+/**
+ * `--app <dir>`: launch the app from an unpacked build directory (`--app .` runs `out/`)
+ * instead of the packaged executable. Development-only convenience; the packaged exe
+ * behaves exactly the same. (Same compatibility flag the PLAN_01/PLAN_02 suites carry.)
+ */
+const appIdx = process.argv.indexOf('--app')
+const appDir = appIdx >= 0 ? resolve(process.argv[appIdx + 1]) : null
 const portIdx = process.argv.indexOf('--port')
 const port = portIdx >= 0 ? Number(process.argv[portIdx + 1]) : 9470
 
@@ -125,7 +133,9 @@ function makeClient(wsUrl) {
 async function launchApp(withCdp = true) {
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
-  const args = withCdp ? [`--remote-debugging-port=${port}`, '--remote-allow-origins=*'] : []
+  const args = withCdp
+    ? [...(appDir ? [appDir] : []), `--remote-debugging-port=${port}`, '--remote-allow-origins=*']
+    : [...(appDir ? [appDir] : [])]
   const child = spawn(exePath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let log = ''
   child.stdout.on('data', (d) => (log += d.toString()))

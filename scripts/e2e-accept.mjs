@@ -26,6 +26,14 @@ const outIdx = process.argv.indexOf('--out')
 const outDir = resolve(outIdx >= 0 ? process.argv[outIdx + 1] : 'docs/acceptance')
 const portArg = process.argv.indexOf('--port')
 const port = portArg >= 0 ? Number(process.argv[portArg + 1]) : 9444
+
+/**
+ * `--app <dir>`: launch the app from an unpacked build directory (`--app .` runs `out/`)
+ * instead of the packaged executable. Development-only convenience; the packaged exe
+ * behaves exactly the same. (Same compatibility flag the PLAN_01/PLAN_02 suites carry.)
+ */
+const appIdx = process.argv.indexOf('--app')
+const appDir = appIdx >= 0 ? resolve(process.argv[appIdx + 1]) : null
 const doProbe = process.argv.includes('--probe')
 
 if (!existsSync(exePath)) {
@@ -42,7 +50,7 @@ mkdirSync(cwdForSession, { recursive: true })
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 
-const child = spawn(exePath, [`--remote-debugging-port=${port}`, '--remote-allow-origins=*'], {
+const child = spawn(exePath, [...(appDir ? [appDir] : []), `--remote-debugging-port=${port}`, '--remote-allow-origins=*'], {
   env,
   stdio: ['ignore', 'pipe', 'pipe']
 })

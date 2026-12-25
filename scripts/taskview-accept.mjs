@@ -16,6 +16,13 @@ import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const exePath = resolve(process.argv[2] || 'release/ClaudeDesk-win-x64/ClaudeDesk.exe')
+
+/** Optional dev-build switch: `--app <dir>` runs `electron <dir>` instead of an exe. */
+const APP_DIR = (() => {
+  const i = process.argv.indexOf('--app')
+  return i >= 0 ? resolve(process.argv[i + 1]) : null
+})()
+
 const outIdx = process.argv.indexOf('--out')
 const outDir = resolve(outIdx >= 0 ? process.argv[outIdx + 1] : 'docs/acceptance')
 const portArg = process.argv.indexOf('--port')
@@ -37,7 +44,7 @@ const record = (id, item, status, evidence) => {
 }
 
 function launch(p) {
-  const child = spawn(exePath, [`--remote-debugging-port=${p}`, '--remote-allow-origins=*'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(exePath, [...(APP_DIR ? [APP_DIR] : []), `--remote-debugging-port=${p}`, '--remote-allow-origins=*'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let log = ''
   child.stdout.on('data', (d) => (log += d.toString()))
   child.stderr.on('data', (d) => (log += d.toString()))
@@ -68,10 +75,25 @@ function connect(wsUrl) {
       resolveP({
         send(method, params = {}) {
           const id = nextId++
-          return new Promise((res, rej) => {
+          const p = new Promise((res, rej) => {
             pending.set(id, { res, rej })
             ws.send(JSON.stringify({ id, method, params }))
           })
+          // `Page.captureScreenshot` can sit forever when the compositor stops producing
+          // frames (hidden / occluded window). A silent hang is worse than a loud failure:
+          // bound it, and let the caller see exactly which step could not complete.
+          if (method === 'Page.captureScreenshot') {
+            return Promise.race([
+              p,
+              new Promise((_res, rej) =>
+                setTimeout(
+                  () => rej(new Error('Page.captureScreenshot timed out after 20000ms (window occluded?)')),
+                  20000
+                )
+              )
+            ])
+          }
+          return p
         },
         close: () => ws.close()
       })
@@ -111,7 +133,26 @@ await ev(`window.claudeDesk.ensureSession(${JSON.stringify(sid)},100,30).then(r=
 await ev(`window.claudeDesk.attachSession(${JSON.stringify(sid)}).then(r=>true)`)
 await ev(`(()=>{const rows=[...document.querySelectorAll('.session-item')];const hit=rows.find(r=>/任务页验收/.test(r.textContent||''))||rows[0];if(hit){hit.click();return true}return false})()`)
 await sleep(9000)
-let scr = await ev(`(()=>{const e=document.querySelector('.xterm');return e?[...e.querySelectorAll('.xterm-rows > div')].map(r=>(r.textContent||'')).join('\\n'):''})()`)
+
+/**
+ * Screen of the session the user is looking at.
+ *
+ * The shell keeps ONE mounted xterm per live session (that is the point of the resident
+ * PTY), so `document.querySelector('.xterm')` is not necessarily this session's screen:
+ * in 终端 / 分屏 the active layer is the one without `.hidden`. (PLAN_02 hit the same
+ * trap in chat-accept.mjs; the class names came with the four-pane shell.)
+ */
+const ACTIVE_SCREEN = `(() => {
+  const read = (e) => [...e.querySelectorAll('.xterm-rows > div')].map(r => (r.textContent || '').replace(/\\u00a0/g,' ')).join('\\n');
+  const v = document.querySelector('.term-layer:not(.hidden) .xterm');
+  if (v) return read(v);
+  return [...document.querySelectorAll('.xterm')].map(read).filter(Boolean).join('\\n---\\n');
+})()`
+
+// PLAN_01: make sure the terminal surface is showing (see resize-accept.mjs note).
+await ev(`(()=>{const b=[...document.querySelectorAll('.view-toggle button')].find(x=>/终端/.test(x.textContent||''));if(b)b.click();return true})()`)
+await sleep(2500)
+let scr = await ev(ACTIVE_SCREEN)
 if (/trust this folder/i.test(scr)) {
   await ev(`window.claudeDesk.writePty(${JSON.stringify(sid)},'\\u001b[B').then(r=>true)`)
   await sleep(800)
@@ -120,9 +161,9 @@ if (/trust this folder/i.test(scr)) {
 }
 const w = (d) => ev(`window.claudeDesk.writePty(${JSON.stringify(sid)}, ${JSON.stringify(d)}).then(r=>!!r.ok)`)
 
-/** Visible text of the native input line (last ">"-prefixed row). */
+/** Visible text of the native input line (last ">"-prefixed row) of the ACTIVE session. */
 async function inputLine() {
-  const txt = await ev(`(()=>{const e=document.querySelector('.xterm');if(!e)return '';return [...e.querySelectorAll('.xterm-rows > div')].map(r=>(r.textContent||'').replace(/\\u00a0/g,' ')).join('\\n')})()`)
+  const txt = await ev(ACTIVE_SCREEN)
   const lines = txt.split('\n').map((l) => l.replace(/[│|]/g, '').trim()).filter(Boolean)
   const boxed = lines.filter((l) => /^[>›]/.test(l))
   return boxed.length ? boxed[boxed.length - 1] : ''
@@ -136,7 +177,14 @@ const DRAFT = '草稿不能被清空'
  * make the guard look broken.
  */
 async function typeLikeUser(text) {
-  await ev(`(()=>{const ta=document.querySelector('.xterm-helper-textarea');if(ta){ta.focus();return true}return false})()`)
+  // Focus the textarea of the VISIBLE terminal: a hidden layer's textarea cannot take
+  // focus (the holder is `inert` / the layer is `visibility: hidden`), so grabbing the
+  // first one in the DOM would send the text nowhere.
+  await ev(`(() => {
+    const v=document.querySelector('.term-layer:not(.hidden) .xterm') || document.querySelector('.xterm');
+    const ta=v ? v.querySelector('.xterm-helper-textarea') : null;
+    if(ta){ ta.focus(); return document.activeElement===ta } return false
+  })()`)
   await client.send('Input.insertText', { text })
   await sleep(1500)
 }
@@ -170,7 +218,7 @@ try {
   })()`)
   await sleep(2500)
   const afterModel = await inputLine()
-  const screenNow = await ev(`(()=>{const e=document.querySelector('.xterm');return e?[...e.querySelectorAll('.xterm-rows > div')].map(r=>(r.textContent||'')).join('\\n'):''})()`)
+  const screenNow = await ev(ACTIVE_SCREEN)
   // Only count "/model" that has actually reached the CLI's own input line.
   const injected = /\/model/.test(afterModel)
   const turnStarted = /(esc to interrupt|thinking|⏺)/i.test(screenNow)
@@ -191,7 +239,20 @@ try {
     `modelBtn=${clicked.ok} injectedSlashModel=${injected} turnStarted=${turnStarted} draftIntact=${afterModel.includes(DRAFT)} prompt="${String(notice).replace(/\s+/g, ' ').slice(0, 90)}"`
   )
   writeFileSync(join(outDir, 'taskview-item6.txt'), `taskPage="${onTasks.slice(0, 200)}"\nmodelNotice="${notice.slice(0, 300)}"\ninputAfter="${afterModel}"\n`)
-  writeFileSync(join(outDir, 'taskview-06-draft-model.png'), Buffer.from((await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })).data, 'base64'))
+  // `Page.captureScreenshot` can sit forever when the compositor stops producing
+  // frames (window occluded / hidden): race it against a timeout so a screenshot can
+  // never wedge the whole suite. (Same guard newfeat-accept.mjs already carries.)
+  {
+    const shot = await Promise.race([
+      client.send('Page.captureScreenshot', { format: 'png', fromSurface: true }),
+      new Promise((res) => setTimeout(() => res(null), 15000))
+    ])
+    if (shot && shot.data) {
+      writeFileSync(join(outDir, 'taskview-06-draft-model.png'), Buffer.from(shot.data, 'base64'))
+    } else {
+      console.log('[WARN] screenshot taskview-06-draft-model.png not captured within 15000ms')
+    }
+  }
 
   // cancel whatever opened, then clear the draft (never submitted)
   await w('\u001b')
@@ -259,11 +320,13 @@ try {
 
 // 7c — session list in the UI matches the main-process session registry
 try {
-  // Make sure we are on the session rail (not the task page) before counting rows.
+  // PLAN_01: scope this to the SIDEBAR's own segmented control. The custom title
+  // bar now also carries a 对话 button (the 对话/分屏/终端 view switch) and it sits
+  // earlier in the DOM, so an unscoped text lookup would click it instead — leaving
+  // this script on the task page and counting the wrong rows.
   await ev(`(() => {
-    const tabs=[...document.querySelectorAll('button,a,[role=tab]')];
-    const t=tabs.find(x=>/^\\s*对话\\s*$/.test(x.textContent||'')) || tabs.find(x=>/对话|会话/.test(x.textContent||''));
-    if(t){t.click();return true} return false
+    const b=[...document.querySelectorAll('.sidebar .seg-btn')].find(x=>x.textContent.trim()==='对话');
+    if(b){b.click();return true} return false
   })()`)
   await sleep(1500)
   const rows = await ev(`document.querySelectorAll('.session-item').length`)

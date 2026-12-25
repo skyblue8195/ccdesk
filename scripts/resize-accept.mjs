@@ -29,8 +29,32 @@ import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const exePath = resolve(process.argv[2] || 'release/win-unpacked/ClaudeDesk.exe')
+
+/** Optional dev-build switch: `--app <dir>` runs `electron <dir>` instead of an exe. */
+const APP_DIR = (() => {
+  const i = process.argv.indexOf('--app')
+  return i >= 0 ? resolve(process.argv[i + 1]) : null
+})()
+
 const outIdx = process.argv.indexOf('--out')
 const outDir = resolve(outIdx >= 0 ? process.argv[outIdx + 1] : 'docs/acceptance')
+
+/**
+ * Save a screenshot artifact, or say why it could not be captured.
+ *
+ * `Page.captureScreenshot` can sit forever (and now times out) when the window is
+ * occluded / hidden, which is normal for these headless runs. The screenshot is
+ * EVIDENCE, not an assertion: a timeout must not abort the suite, and it must never
+ * write a zero-byte or placeholder image that would look like a real capture.
+ */
+function saveShot(name, b64) {
+  if (!b64) {
+    console.log(`[WARN] screenshot ${name} not captured within 20000ms (window occluded) — evidence skipped`)
+    return false
+  }
+  writeFileSync(join(outDir, name), Buffer.from(b64, 'base64'))
+  return true
+}
 const portArg = process.argv.indexOf('--port')
 const port = portArg >= 0 ? Number(process.argv[portArg + 1]) : 9721
 const cwdIdx = process.argv.indexOf('--cwd')
@@ -52,7 +76,7 @@ const record = (id, item, status, evidence) => {
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 
-const child = spawn(exePath, [`--remote-debugging-port=${port}`, '--remote-allow-origins=*'], {
+const child = spawn(exePath, [...(APP_DIR ? [APP_DIR] : []), `--remote-debugging-port=${port}`, '--remote-allow-origins=*'], {
   env,
   stdio: ['ignore', 'pipe', 'pipe']
 })
@@ -83,10 +107,20 @@ function connect(wsUrl) {
       resolveP({
         send(method, params = {}) {
           const id = nextId++
-          return new Promise((res, rej) => {
+          const p = new Promise((res, rej) => {
             pending.set(id, { res, rej })
             ws.send(JSON.stringify({ id, method, params }))
           })
+          // `Page.captureScreenshot` can sit forever when the compositor stops producing
+          // frames (hidden / occluded window). A silent hang is worse than a loud failure:
+          // bound it, and let the caller see exactly which step could not complete.
+          if (method === 'Page.captureScreenshot') {
+            return Promise.race([
+              p,
+              new Promise((res) => setTimeout(() => res({ data: null }), 20000))
+            ])
+          }
+          return p
         },
         close: () => ws.close()
       })
@@ -127,7 +161,7 @@ async function ev(expr) {
 
 async function shot(name) {
   const d = await page.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, name), Buffer.from(d.data, 'base64'))
+  saveShot(name, d.data)
 }
 
 function geometry() {
@@ -170,6 +204,12 @@ if (!sid) {
     return 'none'
   })()`)
   await sleep(4000)
+
+  // PLAN_01: the app opens on the surface the user last chose (persisted
+  // `defaultViewMode`), so make sure the terminal surface is showing before
+  // measuring its geometry below.
+  await ev(`(()=>{const b=[...document.querySelectorAll('.view-toggle button')].find(x=>/终端/.test(x.textContent||''));if(b)b.click();return true})()`)
+  await sleep(2500)
 
   const termPresent = await ev(`!!document.querySelector('.xterm')`)
   record(

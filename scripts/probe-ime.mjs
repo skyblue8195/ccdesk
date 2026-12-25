@@ -23,6 +23,11 @@
  * pixel-verify that window. What we CAN prove — and what actually matters for the
  * product — is that the full composition -> commit -> PTY path behaves correctly.
  *
+ * PLAN_02 adds the second input path: the rich Composer in 对话模式 (I6–I9). It writes
+ * to the SAME persistent PTY, so the same IME contract must hold there — plus one extra
+ * hazard of its own, that Enter is a *send* and must never be mistaken for a
+ * candidate-committing Enter.
+ *
  * Safety: never submits a prompt (no model turn, no quota), never answers a permission
  * prompt, scrubs evidence before writing.
  *
@@ -37,10 +42,33 @@ import { setTimeout as sleep } from 'node:timers/promises'
 const exePath = resolve(process.argv[2] || 'dist/win-unpacked/ClaudeDesk.exe')
 const outIdx = process.argv.indexOf('--out')
 const outDir = resolve(outIdx >= 0 ? process.argv[outIdx + 1] : 'docs/acceptance')
+
+/**
+ * Save a screenshot artifact, or say why it could not be captured.
+ *
+ * `Page.captureScreenshot` can sit forever (and now times out) when the window is
+ * occluded / hidden, which is normal for these headless runs. The screenshot is
+ * EVIDENCE, not an assertion: a timeout must not abort the suite, and it must never
+ * write a zero-byte or placeholder image that would look like a real capture.
+ */
+function saveShot(name, b64) {
+  if (!b64) {
+    console.log(`[WARN] screenshot ${name} not captured within 20000ms (window occluded) — evidence skipped`)
+    return false
+  }
+  writeFileSync(join(outDir, name), Buffer.from(b64, 'base64'))
+  return true
+}
 const portArg = process.argv.indexOf('--port')
 const port = portArg >= 0 ? Number(process.argv[portArg + 1]) : 9621
 const cwdIdx = process.argv.indexOf('--cwd')
 const cwdForSession = resolve(cwdIdx >= 0 ? process.argv[cwdIdx + 1] : '.acceptance-cwd-ime')
+/**
+ * Optional: run against a dev build instead of a packaged exe.
+ * `node scripts/probe-ime.mjs node_modules/electron/dist/electron.exe --app .`
+ */
+const appIdx = process.argv.indexOf('--app')
+const appDir = appIdx >= 0 ? resolve(process.argv[appIdx + 1]) : null
 
 if (!existsSync(exePath)) {
   console.error('exe not found:', exePath)
@@ -52,7 +80,10 @@ mkdirSync(cwdForSession, { recursive: true })
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 
-const child = spawn(exePath, [`--remote-debugging-port=${port}`, '--remote-allow-origins=*'], {
+const spawnArgs = []
+if (appDir) spawnArgs.push(appDir)
+spawnArgs.push(`--remote-debugging-port=${port}`, '--remote-allow-origins=*')
+const child = spawn(exePath, spawnArgs, {
   env,
   stdio: ['ignore', 'pipe', 'pipe']
 })
@@ -85,10 +116,20 @@ function makeClient(wsUrl) {
       resolveP({
         send(method, params = {}) {
           const id = nextId++
-          return new Promise((res, rej) => {
+          const p = new Promise((res, rej) => {
             pending.set(id, { res, rej })
             ws.send(JSON.stringify({ id, method, params }))
           })
+          // `Page.captureScreenshot` can sit forever when the compositor stops producing
+          // frames (hidden / occluded window). A silent hang is worse than a loud failure:
+          // bound it, and let the caller see exactly which step could not complete.
+          if (method === 'Page.captureScreenshot') {
+            return Promise.race([
+              p,
+              new Promise((res) => setTimeout(() => res({ data: null }), 20000))
+            ])
+          }
+          return p
         },
         close: () => ws.close()
       })
@@ -181,6 +222,22 @@ async function bootSession(title, cwd) {
     })()`
   )
   await sleep(9000)
+  // PLAN_01: the app opens on the surface the user last chose (title-bar
+  // 对话/分屏/终端, persisted as `defaultViewMode`), so make sure the terminal
+  // surface is actually showing before anything below drives/focuses the xterm.
+  // (In 对话模式 the terminal stays mounted but is visibility-hidden, which is
+  // deliberately not focusable.)
+  await evalAsync(
+    `(() => {
+      const b=[...document.querySelectorAll('.view-toggle button')].find(x=>/终端/.test(x.textContent||''));
+      const on=[...document.querySelectorAll('.view-toggle button.on')].map(x=>x.textContent.trim()).join('');
+      if (on === '终端') return 'already';
+      if (b) { b.click(); return 'clicked' }
+      return 'no-toggle'
+    })()`
+  )
+  await sleep(2500)
+  await sleep(2000)
   const t = await screenText()
   if (/I trust this folder|trust this folder/i.test(t)) {
     await pty(meta.id, '\u001b[B')
@@ -334,7 +391,7 @@ try {
   const seen = await evalAsync(`window.__imeLog || []`)
   const t = await screenText()
   const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, 'ime-02-composition.png'), Buffer.from(data, 'base64'))
+  saveShot('ime-02-composition.png', data)
   const reached = t.includes('输入法上屏')
   domComp = { log: seen, midState }
   const hitLine = t.split('\n').find((l) => l.includes('输入法上屏')) || '(未找到)'
@@ -373,7 +430,7 @@ try {
   await sleep(2500)
   const t = await screenText()
   const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, 'ime-01-composed.png'), Buffer.from(data, 'base64'))
+  saveShot('ime-01-composed.png', data)
   const occurrences = t.split(mixed).length - 1
   const ok = occurrences >= 1 && !/\uFFFD/.test(t)
   record(
@@ -401,6 +458,209 @@ try {
   record('I5', 'IME 后会话状态', 'FAIL', e.message)
 }
 
+/* ==========================================================================
+   PLAN_02 — the SECOND input path: the rich Composer (对话模式)
+   ==========================================================================
+
+   probe-ime used to cover only the native terminal. PLAN_02 adds a composer that
+   writes to the SAME PTY, so the IME contract has to hold there too, and it has its
+   own extra hazard: its Enter is a *send*, so a candidate-committing Enter must never
+   be mistaken for one. Everything below stays quota-free — nothing is submitted to the
+   model (the Enter→CLI link itself is proven by scripts/chat-accept.mjs using `/cost`,
+   a command the CLI answers locally).
+   ========================================================================== */
+
+const COMPOSER = '.composer-input'
+
+async function clickViewMode(label) {
+  return evalAsync(
+    `(() => {
+      const b=[...document.querySelectorAll('.view-toggle button')].find(x=>new RegExp(${JSON.stringify(label)}).test(x.textContent||''));
+      if(!b) return 'no-btn';
+      if(b.classList.contains('on')) return 'already';
+      b.click(); return 'clicked'
+    })()`
+  )
+}
+
+async function focusComposer() {
+  return evalAsync(
+    `(() => {
+      const a=document.querySelector(${JSON.stringify(COMPOSER)});
+      if(!a) return false;
+      a.focus();
+      return document.activeElement===a
+    })()`
+  )
+}
+
+async function composerState() {
+  return evalAsync(
+    `(() => ({
+      value: (document.querySelector(${JSON.stringify(COMPOSER)})||{}).value||'',
+      focused: document.activeElement===document.querySelector(${JSON.stringify(COMPOSER)})
+    }))()`
+  )
+}
+
+async function setComposer(value) {
+  return evalAsync(
+    `(() => {
+      const a=document.querySelector(${JSON.stringify(COMPOSER)});
+      if(!a) return false;
+      const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
+      setter.call(a, ${JSON.stringify(value)});
+      a.setSelectionRange(a.value.length, a.value.length);
+      a.dispatchEvent(new Event('input',{bubbles:true}));
+      return true
+    })()`
+  )
+}
+
+/** 非阻塞式地把终端画面读出来（对话模式下所有终端都是 visibility:hidden）。 */
+async function anyScreenText() {
+  return evalAsync(
+    `(() => {
+      const read=(el)=>{ const rows=el.querySelectorAll('.xterm-rows > div');
+        return [...rows].map(r=>(r.textContent||'').replace(/\\u00a0/g,' ')).join('\\n').trim(); };
+      const v=document.querySelector('.term-layer:not(.hidden) .xterm');
+      if (v) return read(v);
+      return [...document.querySelectorAll('.xterm')].map(read).filter(Boolean).join('\\n');
+    })()`
+  )
+}
+
+// ============================================ I6: Composer 是第二条输入面
+try {
+  const mode = await clickViewMode('对话')
+  await sleep(1500)
+  const focused = await focusComposer()
+  record(
+    'I6',
+    'Composer（对话模式）就绪，且富输入框是 IME 的合成目标元素',
+    focused ? 'PASS' : 'FAIL',
+    `viewMode=${mode} composerFocused=${focused}`
+  )
+} catch (e) {
+  record('I6', 'Composer 就绪', 'FAIL', e.message)
+}
+
+// ============== I7: Composer 路径的预编辑不上屏、选词上屏恰好一次、未误发
+let composerIme = null
+try {
+  await setComposer('')
+  await focusComposer()
+  await evalAsync(
+    `(() => {
+      window.__imeLog2=[];
+      const a=document.querySelector(${JSON.stringify(COMPOSER)});
+      a.addEventListener('compositionstart', ()=>window.__imeLog2.push('start'));
+      a.addEventListener('compositionupdate', (e)=>window.__imeLog2.push('update:'+((e&&e.data)||'')));
+      a.addEventListener('compositionend', (e)=>window.__imeLog2.push('end:'+((e&&e.data)||'')));
+      return true
+    })()`
+  )
+  const ptyBefore = await anyScreenText()
+  await client.send('Input.imeSetComposition', {
+    text: 'shurufa',
+    selectionStart: 7,
+    selectionEnd: 7
+  })
+  await sleep(1300)
+  const during = await composerState()
+  const ptyDuring = await anyScreenText()
+  await client.send('Input.insertText', { text: '输入法上屏' })
+  await sleep(1500)
+  const after = await composerState()
+  const log = await evalAsync(`window.__imeLog2 || []`)
+  const ptyAfter = await anyScreenText()
+
+  const preeditStayedLocal = !ptyDuring.includes('shurufa') || ptyDuring === ptyBefore
+  const committedOnce =
+    after.value.split('输入法上屏').length - 1 === 1
+  const notSentYet = !ptyAfter.includes('输入法上屏')
+  composerIme = { during: during.value, after: after.value, log, ptyDuring, ptyAfter }
+  writeFileSync(
+    join(outDir, 'ime-composer-events.txt'),
+    scrub(
+      `--- Composer 合成事件序列 ---\n${JSON.stringify(log, null, 2)}\n` +
+        `--- 预编辑期间 Composer 值 ---\n${during.value}\n` +
+        `--- 上屏后 Composer 值 ---\n${after.value}\n` +
+        `--- 上屏文本是否已进入 PTY: ${!notSentYet} ---\n` +
+        `--- PTY 画面(末尾 12 行) ---\n${String(ptyAfter).split('\n').slice(-12).join('\n')}\n`
+    )
+  )
+  record(
+    'I7',
+    'Composer 路径：预编辑拼音不进入 PTY，选词上屏恰好一次，且未误发（仍停在输入框）',
+    preeditStayedLocal && committedOnce && notSentYet ? 'PASS' : 'FAIL',
+    `preeditLocal=${preeditStayedLocal} committedOnce=${committedOnce} notSentYet=${notSentYet} events=[${(log || []).join(' > ')}] composerValue=${JSON.stringify(after.value.slice(0, 40))}`
+  )
+} catch (e) {
+  record('I7', 'Composer IME 合成路径', 'FAIL', e.message)
+}
+
+// ============== I8: 合成态下的回车绝不发送（这是 Composer 独有的风险）
+try {
+  await setComposer('')
+  await focusComposer()
+  const ptyBefore = await anyScreenText()
+  await client.send('Input.imeSetComposition', {
+    text: 'zhongwen',
+    selectionStart: 8,
+    selectionEnd: 8
+  })
+  await sleep(900)
+  // 真实按键路径：rawKeyDown -> char -> keyUp（与物理键盘一致）
+  const base = {
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13
+  }
+  await client.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base })
+  await client.send('Input.dispatchKeyEvent', {
+    type: 'char',
+    ...base,
+    text: '\r',
+    unmodifiedText: '\r'
+  })
+  await client.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+  await sleep(1200)
+  const state = await composerState()
+  const ptyAfter = await anyScreenText()
+  const notSent = !ptyAfter.includes('zhongwen') && ptyAfter === ptyBefore
+  record(
+    'I8',
+    '合成态下的回车不会把拼音当作消息发送（选词回车让给输入法，PTY 未被写入）',
+    notSent ? 'PASS' : 'FAIL',
+    `ptyUnchanged=${notSent} composerValue=${JSON.stringify(String(state.value).slice(0, 40))}`
+  )
+  await setComposer('')
+} catch (e) {
+  record('I8', 'Composer 合成态回车', 'FAIL', e.message)
+}
+
+// ============== I9: 会话未被这两条路径影响（Terminal 与 Composer 同源同进程）
+try {
+  const before = await evalAsync(`window.claudeDesk.diag().then(r=>r.ok?r.data.live:[])`)
+  const me = before.find((x) => x.id === sid)
+  const mode = await clickViewMode('终端')
+  await sleep(1200)
+  const after = await evalAsync(`window.claudeDesk.diag().then(r=>r.ok?r.data.live:[])`)
+  const still = after.find((x) => x.id === sid)
+  const sameProcess = !!me && !!still && me.pid === still.pid && me.cols === still.cols && me.rows === still.rows
+  record(
+    'I9',
+    'IME 验收过程中终端与 Composer 使用同一个常驻 PTY（切模式前后 pid 与几何不变）',
+    sameProcess ? 'PASS' : 'FAIL',
+    `pid ${me && me.pid}→${still && still.pid} geometry ${me && me.cols}x${me && me.rows}→${still && still.cols}x${still && still.rows} switch=${mode}`
+  )
+} catch (e) {
+  record('I9', 'PTY 一致性', 'FAIL', e.message)
+}
+
+
 // ---------------------------------------------------------------- teardown
 const summary = {
   ranAt: new Date().toISOString(),
@@ -414,6 +674,7 @@ const summary = {
   },
   compositionSupport: preeditState,
   domComposition: domComp,
+  composerIme,
   results
 }
 writeFileSync(join(outDir, 'probe-ime-results.json'), JSON.stringify(summary, null, 2))

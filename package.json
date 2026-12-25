@@ -1,6 +1,6 @@
 {
   "name": "claudedesk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "ClaudeDesk - a modern Windows desktop shell for the local Claude Code CLI (real persistent PTY sessions).",
   "author": "local",
   "license": "MIT",

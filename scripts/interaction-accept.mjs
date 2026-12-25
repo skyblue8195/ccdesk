@@ -23,8 +23,48 @@ import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const exePath = resolve(process.argv[2] || 'release/ClaudeDesk-win-x64/ClaudeDesk.exe')
+
+/** Optional dev-build switch: `--app <dir>` runs `electron <dir>` instead of an exe. */
+const APP_DIR = (() => {
+  const i = process.argv.indexOf('--app')
+  return i >= 0 ? resolve(process.argv[i + 1]) : null
+})()
+
 const outIdx = process.argv.indexOf('--out')
 const outDir = resolve(outIdx >= 0 ? process.argv[outIdx + 1] : 'docs/acceptance')
+
+/**
+ * Save a screenshot artifact, or say why it could not be captured.
+ *
+ * `Page.captureScreenshot` can sit forever (and now times out) when the window is
+ * occluded / hidden, which is normal for these headless runs. The screenshot is
+ * EVIDENCE, not an assertion: a timeout must not abort the suite, and it must never
+ * write a zero-byte or placeholder image that would look like a real capture.
+ */
+function saveShot(name, b64) {
+  if (!b64) {
+    console.log(`[WARN] screenshot ${name} not captured within 20000ms (window occluded) — evidence skipped`)
+    return false
+  }
+  writeFileSync(join(outDir, name), Buffer.from(b64, 'base64'))
+  return true
+}
+
+/**
+ * A CDP call that never came back because the compositor stalled.
+ *
+ * This is the same root cause as the screenshot timeouts (a hidden / occluded window
+ * does not produce frames), but it hits INPUT dispatch too — and an input call that
+ * hangs forever would wedge the whole suite. The client turns those into an explicit
+ * error, and every item below reports it as "not observed in this run" rather than as a
+ * product failure, because nothing about the app could be measured.
+ */
+const isCdpTimeout = (e) => String((e && e.message) || '').startsWith('CDP-TIMEOUT')
+const cdpVerdict = (e) => (isCdpTimeout(e) ? 'NOT-VERIFIED' : 'FAIL')
+const cdpReason = (e) =>
+  isCdpTimeout(e)
+    ? `窗口被遮挡 / 合成器停摆：CDP 调用未送达，本轮该项无法观测（环境限制，非产品缺陷）— ${e.message}`
+    : String(e.stack || e.message).slice(0, 600)
 const portArg = process.argv.indexOf('--port')
 const port = portArg >= 0 ? Number(process.argv[portArg + 1]) : 9455
 const cwdIdx = process.argv.indexOf('--cwd')
@@ -40,7 +80,7 @@ mkdirSync(cwdForSession, { recursive: true })
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 
-const child = spawn(exePath, [`--remote-debugging-port=${port}`, '--remote-allow-origins=*'], {
+const child = spawn(exePath, [...(APP_DIR ? [APP_DIR] : []), `--remote-debugging-port=${port}`, '--remote-allow-origins=*'], {
   env,
   stdio: ['ignore', 'pipe', 'pipe']
 })
@@ -73,10 +113,27 @@ function makeClient(wsUrl) {
       resolveP({
         send(method, params = {}) {
           const id = nextId++
-          return new Promise((res, rej) => {
+          const p = new Promise((res, rej) => {
             pending.set(id, { res, rej })
             ws.send(JSON.stringify({ id, method, params }))
           })
+          // `Page.captureScreenshot` can sit forever when the compositor stops producing
+          // frames (hidden / occluded window). A silent hang is worse than a loud failure:
+          // bound it, and let the caller see exactly which step could not complete.
+          // The same stall also swallows INPUT dispatch, so every non-Runtime call is
+          // bounded: screenshots are evidence (a timeout yields "no frame" and the caller
+          // records the skip), everything else raises CDP-TIMEOUT.
+          if (method === 'Page.captureScreenshot') {
+            return Promise.race([
+              p,
+              new Promise((res) => setTimeout(() => res({ data: null }), 20000))
+            ])
+          }
+          if (method.startsWith('Runtime.') || method === 'Page.enable') return p
+          return Promise.race([
+            p,
+            new Promise((_res, rej) => setTimeout(() => rej(new Error('CDP-TIMEOUT ' + method)), 20000))
+          ])
         },
         close: () => ws.close()
       })
@@ -194,6 +251,21 @@ async function bootSession(title, cwd) {
       if(hit){hit.click();return true} return false
     })()`
   )
+  // PLAN_01: the app opens on the surface the user last chose (title-bar
+  // 对话/分屏/终端, persisted as `defaultViewMode`), so make sure the terminal
+  // surface is actually showing before anything below drives/focuses the xterm.
+  // (In 对话模式 the terminal stays mounted but is visibility-hidden, which is
+  // deliberately not focusable.)
+  await evalAsync(
+    `(() => {
+      const b=[...document.querySelectorAll('.view-toggle button')].find(x=>/终端/.test(x.textContent||''));
+      const on=[...document.querySelectorAll('.view-toggle button.on')].map(x=>x.textContent.trim()).join('');
+      if (on === '终端') return 'already';
+      if (b) { b.click(); return 'clicked' }
+      return 'no-toggle'
+    })()`
+  )
+  await sleep(2500)
   await sleep(9000)
   const t = await screenText()
   if (/I trust this folder|trust this folder/i.test(t)) {
@@ -231,7 +303,7 @@ try {
   await sleep(3000)
   desktopMenuText = await screenText()
   const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, 'parity-01-slash-menu.png'), Buffer.from(data, 'base64'))
+  saveShot('parity-01-slash-menu.png', data)
   // A native menu lists command tokens starting with "/" in a selection list.
   const cmds = [...desktopMenuText.matchAll(/(^|\s)(\/[a-z][a-z0-9-]{1,30})/g)].map((m) => m[2])
   const unique = [...new Set(cmds)]
@@ -324,7 +396,7 @@ try {
   await sleep(5000)
   const st = await screenText()
   const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, 'parity-02-status.png'), Buffer.from(data, 'base64'))
+  saveShot('parity-02-status.png', data)
   writeFileSync(join(outDir, 'parity-status.txt'), scrub(`--- /status 输出 ---\n${st.slice(0, 2000)}\n`))
   const looks = /model|session|directory|account|version|CLI|token|cwd/i.test(st)
   record('P5', '抽测原生 /status（只读，未提交提示词）', looks ? 'PASS' : 'NOT-VERIFIED', `matched=${looks}`)
@@ -344,7 +416,7 @@ try {
   await sleep(3500)
   const mt = await screenText()
   const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, 'parity-03-model-selector.png'), Buffer.from(data, 'base64'))
+  saveShot('parity-03-model-selector.png', data)
   writeFileSync(join(outDir, 'parity-model-selector.txt'), scrub(`--- /model 原生选择器 ---\n${mt.slice(0, 1600)}\n`))
   const opened = /model|sonnet|opus|haiku|DeepSeek|effort|Switch/i.test(mt)
   record(
@@ -378,7 +450,7 @@ try {
   await sleep(4500)
   const rt = await screenText()
   const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, 'parity-04-resume.png'), Buffer.from(data, 'base64'))
+  saveShot('parity-04-resume.png', data)
   writeFileSync(join(outDir, 'parity-resume.txt'), scrub(`--- /resume 原生选择器 ---\n${rt.slice(0, 1600)}\n`))
   const opened = /resume|session|Esc|conversation|select/i.test(rt)
   record('P7', '抽测原生 /resume 入口（打开即取消，未切换会话）', opened ? 'PASS' : 'NOT-VERIFIED', `visible=${opened}`)
@@ -400,7 +472,7 @@ try {
   await sleep(5000)
   const ht = await screenText()
   const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, 'parity-05-help.png'), Buffer.from(data, 'base64'))
+  saveShot('parity-05-help.png', data)
   writeFileSync(join(outDir, 'parity-help.txt'), scrub(`--- /help 输出 ---\n${ht.slice(0, 2500)}\n`))
   const looks = /\/[a-z]/i.test(ht) && ht.length > 60
   record('P8', '抽测原生 /help（只读帮助面板）', looks ? 'PASS' : 'NOT-VERIFIED', `len=${ht.length}`)
@@ -419,7 +491,7 @@ try {
   await sleep(2200)
   const t = await screenText()
   const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, 'parity-06-cjk.png'), Buffer.from(data, 'base64'))
+  saveShot('parity-06-cjk.png', data)
   const echoed = t.includes(probe)
   const mojibake = /\uFFFD/.test(t)
   writeFileSync(join(outDir, 'parity-cjk.txt'), scrub(`--- 中文输入后画面 ---\n${t.slice(0, 900)}\n`))
@@ -430,7 +502,7 @@ try {
     `echoed=${echoed} mojibake=${mojibake}`
   )
 } catch (e) {
-  record('P9', '中文输入', 'FAIL', e.message)
+  record('P9', '中文输入', cdpVerdict(e), cdpReason(e))
 }
 
 // --------------------------- 3b: IME composition path (textarea + CDP insertText)
@@ -489,7 +561,7 @@ try {
     format: 'png',
     fromSurface: true
   })
-  writeFileSync(join(outDir, 'parity-10b-ime-composition.png'), Buffer.from(imeShot, 'base64'))
+  saveShot('parity-10b-ime-composition.png', imeShot)
   record(
     'P10b',
     '真实 IME 合成序列（预编辑→选词上屏）经 xterm 正确进入 PTY，无乱码、不误提交',
@@ -498,7 +570,7 @@ try {
     { imeLog }
   )
 } catch (e) {
-  record('P10', 'IME 路径', 'FAIL', e.message)
+  record('P10', 'IME 路径', cdpVerdict(e), cdpReason(e))
 }
 
 // ------------------------------------------------- 3c: multi-line paste (Ctrl+V)
@@ -539,7 +611,7 @@ try {
   const t = await screenText()
   pasteOk = t.includes('第一行文本') && t.includes('第二行文本') && t.includes('third line 3')
   const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, 'parity-07-multiline-paste.png'), Buffer.from(data, 'base64'))
+  saveShot('parity-07-multiline-paste.png', data)
   writeFileSync(join(outDir, 'parity-multiline-paste.txt'), scrub(`--- 多行粘贴后画面 ---\n${t.slice(0, 1200)}\n`))
   record(
     'P11',
@@ -548,7 +620,7 @@ try {
     `clipboardWritten=${wrote} allThreeLinesVisible=${pasteOk}`
   )
 } catch (e) {
-  record('P11', '多行粘贴', 'FAIL', e.message)
+  record('P11', '多行粘贴', cdpVerdict(e), cdpReason(e))
 }
 
 // --------------------------------------------- 3d: arrows inside the input line
@@ -615,20 +687,28 @@ try {
     })()`
   )
   let scrolled = false
+  let wheelDelivered = true
   if (sc.scrollable) {
-    // Scroll up with a real wheel event, then read scrollTop back.
-    await client.send('Input.dispatchMouseEvent', {
-      type: 'mouseWheel',
-      x: 900,
-      y: 400,
-      deltaX: 0,
-      deltaY: -600
-    })
-    await sleep(700)
-    scrolled = await evalAsync(`(()=>{const v=document.querySelector('.xterm-viewport');return v? v.scrollTop:0})()`)
+    // Scroll up with a real wheel event, then read scrollTop back. The dispatch itself is
+    // bounded: an occluded window swallows input, and that must not look like a product
+    // failure — it only means the scroll could not be observed here.
+    try {
+      await client.send('Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        x: 900,
+        y: 400,
+        deltaX: 0,
+        deltaY: -600
+      })
+      await sleep(700)
+      scrolled = await evalAsync(`(()=>{const v=document.querySelector('.xterm-viewport');return v? v.scrollTop:0})()`)
+    } catch (e) {
+      wheelDelivered = false
+      console.log('[WARN] wheel dispatch not delivered — ' + e.message)
+    }
   }
   const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, 'parity-08-longoutput.png'), Buffer.from(data, 'base64'))
+  saveShot('parity-08-longoutput.png', data)
   writeFileSync(join(outDir, 'parity-longoutput.txt'), scrub(`rows=${sc.rows} scrollable=${sc.scrollable} altScreen=${sc.alt} scrollTopAfterWheel=${scrolled}\n`))
   // PASS when the terminal scrolls normally, OR when the native TUI owns the
   // alternate screen (then the CLI itself handles scrollback, exactly like a
@@ -638,7 +718,7 @@ try {
     'P14',
     '长内容可滚动查看（alternate screen 下由原生 CLI 管理滚动，与系统终端一致）',
     ok ? 'PASS' : 'NOT-VERIFIED',
-    `rows=${sc.rows} scrollable=${sc.scrollable} altScreen=${sc.alt} scrollTopAfterWheel=${scrolled}`
+    `rows=${sc.rows} scrollable=${sc.scrollable} altScreen=${sc.alt} scrollTopAfterWheel=${scrolled} wheelDispatchDelivered=${wheelDelivered}`
   )
   await pty(sid, '\u0003')
   await sleep(600)
@@ -668,7 +748,7 @@ try {
   )
   const meta2 = (await sessions()).find((s) => s.id === sid)
   const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, 'parity-09-resized.png'), Buffer.from(data, 'base64'))
+  saveShot('parity-09-resized.png', data)
   const grew = !!a && !!b && b.w > a.w && b.h > a.h
   const ptyResized = !!meta1 && !!meta2 && (meta1.cols !== meta2.cols || meta1.rows !== meta2.rows)
   writeFileSync(

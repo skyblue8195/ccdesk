@@ -20,6 +20,13 @@ import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const exePath = resolve(process.argv[2] || 'release/ClaudeDesk-win-x64/ClaudeDesk.exe')
+
+/** Optional dev-build switch: `--app <dir>` runs `electron <dir>` instead of an exe. */
+const APP_DIR = (() => {
+  const i = process.argv.indexOf('--app')
+  return i >= 0 ? resolve(process.argv[i + 1]) : null
+})()
+
 const outIdx = process.argv.indexOf('--out')
 const outDir = resolve(outIdx >= 0 ? process.argv[outIdx + 1] : 'docs/acceptance')
 const portArg = process.argv.indexOf('--port')
@@ -41,7 +48,7 @@ const record = (id, item, status, evidence) => {
 }
 
 function launch(p) {
-  const child = spawn(exePath, [`--remote-debugging-port=${p}`, '--remote-allow-origins=*'], {
+  const child = spawn(exePath, [...(APP_DIR ? [APP_DIR] : []), `--remote-debugging-port=${p}`, '--remote-allow-origins=*'], {
     env,
     stdio: ['ignore', 'pipe', 'pipe']
   })
@@ -75,10 +82,25 @@ function connect(wsUrl) {
       resolveP({
         send(method, params = {}) {
           const id = nextId++
-          return new Promise((res, rej) => {
+          const p = new Promise((res, rej) => {
             pending.set(id, { res, rej })
             ws.send(JSON.stringify({ id, method, params }))
           })
+          // `Page.captureScreenshot` can sit forever when the compositor stops producing
+          // frames (hidden / occluded window). A silent hang is worse than a loud failure:
+          // bound it, and let the caller see exactly which step could not complete.
+          if (method === 'Page.captureScreenshot') {
+            return Promise.race([
+              p,
+              new Promise((_res, rej) =>
+                setTimeout(
+                  () => rej(new Error('Page.captureScreenshot timed out after 20000ms (window occluded?)')),
+                  20000
+                )
+              )
+            ])
+          }
+          return p
         },
         close: () => ws.close()
       })
@@ -116,9 +138,24 @@ async function ev(expr) {
   return r.result.value
 }
 
-async function shot(name) {
-  const d = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  writeFileSync(join(outDir, name), Buffer.from(d.data, 'base64'))
+/**
+ * Capture a screenshot.
+ *
+ * `Page.captureScreenshot` can sit forever when the compositor stops producing frames
+ * for an occluded window (measured: it hung a whole run on this machine), so this
+ * bounds the wait and reports the miss instead of stalling the whole suite.
+ */
+async function shot(name, timeoutMs = 15000) {
+  const r = await Promise.race([
+    client.send('Page.captureScreenshot', { format: 'png', fromSurface: true }),
+    new Promise((res) => setTimeout(() => res(null), timeoutMs))
+  ])
+  if (!r || !r.data) {
+    console.log(`[WARN] screenshot ${name} not captured within ${timeoutMs}ms (window likely occluded)`)
+    return false
+  }
+  writeFileSync(join(outDir, name), Buffer.from(r.data, 'base64'))
+  return true
 }
 
 // UI theme -> light so the screenshot carries no dark-theme artifacts.
@@ -129,6 +166,11 @@ const cwds = ['alpha', 'beta', 'gamma'].map((n) => resolve('.acceptance-cwd2', n
 for (const c of cwds) mkdirSync(c, { recursive: true })
 
 const ids = []
+// The sessions that were already in the list before this run started. The teardown
+// below must leave every one of them alone: those are the USER's own sessions, and an
+// earlier version of this script removed whatever it found (which is exactly what it
+// must never do).
+const preexistingIds = await ev(`window.claudeDesk.listSessions().then(r=>r.ok?r.data.map(s=>s.id):[])`)
 for (let i = 0; i < cwds.length; i++) {
   const id = await ev(
     `window.claudeDesk.createSession({cwd:${JSON.stringify(cwds[i])},title:'标签${i + 1}'}).then(r=>r.ok?r.data.id:null)`
@@ -184,11 +226,13 @@ record(
   `liveBefore=${JSON.stringify(lives0)} liveAfter=${JSON.stringify(lives1)} otherPid ${otherPidBefore} -> ${otherPidAfter} unchanged=${otherPidBefore === otherPidAfter}`
 )
 
-// Close this run's own tabs; then, only for OTHER tabs that carry an obvious
-// test signature (left over from an earlier acceptance suite), close those too —
-// a real user session is never touched. The empty-state note can only be judged
-// once the strip is genuinely empty; if non-test sessions remain we say so
-// honestly instead of failing (that would not be a product defect).
+// Close THIS RUN's own tabs.
+//
+// NOTE (PLAN_04): closing a tab is not a view-only action in this app — `closeTab`
+// calls `doRemove`, i.e. the session is taken out of the ClaudeDesk list. So the
+// script must only ever close the tabs it created itself: an earlier version swept
+// "obviously test-ish" titles as well, which removed sessions the user actually had
+// (a title is user-editable text, not an ownership marker).
 async function closeTabsMatching(re) {
   const closed = await ev(`(()=>{
     const t=[...document.querySelectorAll('.tab-scroll .tab')].find(x=>/${re}/.test((x.querySelector('.tab-label')||{}).textContent||''));
@@ -198,11 +242,9 @@ async function closeTabsMatching(re) {
   return closed
 }
 for (const t of ['标签2', '标签3']) await closeTabsMatching(t)
-// sweep obvious test remnants (title matches a test-ish word, or the tab is the
-// app's own acceptance session) — bounded so we never loop forever
-for (let i = 0; i < 12; i++) {
-  if (!(await closeTabsMatching('标签|验收|测试|路径\\\\(.*\\\\)|交互|任务页|恢复'))) break
-}
+// The empty-state note can only be judged once the strip is genuinely empty. This
+// machine has the user's own sessions in the strip, and they must NOT be closed just
+// to reach that state, so N4 is reported as NOT-VERIFIED with that reason spelled out.
 const emptied = await ev(`(()=>{const s=document.querySelector('.tab-strip-empty');return s?s.textContent.trim():null})()`)
 const tabCountNow = await ev(`document.querySelectorAll('.tab-scroll .tab').length`)
 // PASS  = strip emptied AND the empty-state note showed
@@ -230,6 +272,13 @@ await ev(`(()=>{const t=[...document.querySelectorAll('.tab-scroll .tab')].find(
 await sleep(7000)
 
 // ---------------------------------------------------------------- B. 对话模式
+// PLAN_01 moved the mode control into the custom title bar and made it three-way
+// (对话 / 分屏 / 终端), and the app now OPENS on whatever `defaultViewMode` the
+// user last chose. So establish a terminal baseline explicitly first: the
+// assertion below then proves the switch in both directions instead of relying on
+// the process's startup mode.
+await ev(`(()=>{const b=[...document.querySelectorAll('.view-toggle button')].find(x=>/终端/.test(x.textContent||''));if(b){b.click();return true}return false})()`)
+await sleep(2500)
 const toggle = await ev(`(()=>{const v=document.querySelector('.view-toggle');if(!v)return null;return [...v.querySelectorAll('button')].map(b=>b.textContent.trim())})()`)
 const preState = await ev(
   `(()=>({holder:!!document.querySelector('.term-holder'),hidden:!!document.querySelector('.term-holder.hidden'),convo:!!document.querySelector('.convo')}))()`
@@ -244,10 +293,14 @@ const convoState = await ev(
 )
 await shot('newfeat-02-conversation-mode.png')
 
+const hasChatBtn = !!(toggle || []).some((t) => /对话/.test(t))
+const hasTermBtn = !!(toggle || []).some((t) => /终端/.test(t))
 record(
   'N5',
-  '终端 / 对话 模式切换控件存在且可切换',
-  toggle && toggle.length === 2 && preState.convo === false && convoState.convo ? 'PASS' : 'FAIL',
+  '终端 / 对话（+ 分屏）模式切换控件存在且可切换',
+  toggle && toggle.length >= 2 && hasChatBtn && hasTermBtn && preState.convo === false && convoState.convo
+    ? 'PASS'
+    : 'FAIL',
   `buttons=[${(toggle || []).join('|')}] convoBefore=${preState.convo} convoAfter=${convoState.convo} badge="${convoState.badge}"`
 )
 record(
@@ -325,12 +378,17 @@ await ev(
 await sleep(600)
 
 // ---------------------------------------------------------------- teardown
-// Leave no trace: stop and REMOVE every session this run created, so the user's
-// tab strip is not filled with acceptance tabs afterwards.
+// Leave no trace: stop and REMOVE only the sessions THIS RUN created, so the user's
+// tab strip is not filled with acceptance tabs — and so the user's OWN sessions are
+// never touched. (PLAN_04 fixed this: the old teardown removed every session in the
+// list, which wiped the user's real sessions from the sidebar.)
 try {
+  const created = [...ids, idA].filter(Boolean)
   await ev(`window.claudeDesk.listSessions().then(async r=>{
     if(!r.ok) return 0;
+    const created=${JSON.stringify(created)};
     for(const s of r.data){
+      if(created.indexOf(s.id) < 0) continue;
       try{ await window.claudeDesk.stopSession(s.id) }catch{}
       try{ await window.claudeDesk.removeSession(s.id) }catch{}
     }
@@ -340,12 +398,15 @@ try {
   /* ignore */
 }
 await sleep(1500)
-const leftover = await ev(`window.claudeDesk.listSessions().then(r=>r.ok?r.data.length:-1)`)
+const createdIds = [...ids, idA].filter(Boolean)
+const afterIds = await ev(`window.claudeDesk.listSessions().then(r=>r.ok?r.data.map(s=>s.id):[])`)
+const createdLeft = createdIds.filter((id) => afterIds.includes(id))
+const survived = preexistingIds.filter((id) => afterIds.includes(id))
 record(
   'N11',
-  '验收结束后自动清理：不向用户标签栏遗留测试会话',
-  leftover === 0 ? 'PASS' : 'FAIL',
-  `sessionsRemainingAfterTeardown=${leftover}`
+  '验收结束后自动清理：只移除本次运行创建的测试会话，既有会话原样保留',
+  createdLeft.length === 0 && survived.length === preexistingIds.length ? 'PASS' : 'FAIL',
+  `created=${createdIds.length} createdLeft=${createdLeft.length} preexisting=${preexistingIds.length} survived=${survived.length} remainingTotal=${afterIds.length}`
 )
 
 writeFileSync(
