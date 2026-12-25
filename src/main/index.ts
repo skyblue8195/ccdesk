@@ -1,9 +1,20 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron'
 import { existsSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { IPC, MAX_INPUT_CHUNK } from '../shared/ipc'
-import type { IpcResult, SessionMeta } from '../shared/types'
+import {
+  INSPECTOR_WIDTH_MAX,
+  INSPECTOR_WIDTH_MIN,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  type HarnessStatus,
+  type IpcResult,
+  type SessionMeta,
+  type TranscriptSnapshot
+} from '../shared/types'
 import { resolveCli, validateExecutable } from './cli-resolver'
+import { scanExtensions } from './extensions-scan'
+import { searchFiles } from './file-index'
 import { listHistory } from './history-index'
 import { getLogDir, initLogger, log } from './logger'
 import { ModelController, type ModelView } from './model-controller'
@@ -14,10 +25,21 @@ import {
   removeBinding,
   writeBinding
 } from './providers'
+import { probeProvider } from './provider-probe'
 import { SessionManager, newSessionId } from './session-manager'
 import { loadSessions, saveSessions } from './session-store'
 import { loadSettings, saveSettings } from './settings'
 import { readTranscript } from './transcript'
+import { TranscriptWatcher } from './transcript-watcher'
+import {
+  getGitDiff,
+  getGitStatus,
+  invalidateWorkspaceCache,
+  listDir,
+  readFilePreview,
+  resolveInside
+} from './workspace-service'
+import { startWatching, stopWatching, watchState } from './workspace-watch'
 
 const sessions = new SessionManager()
 const model = new ModelController(sessions)
@@ -25,6 +47,17 @@ let mainWindow: BrowserWindow | null = null
 let quitting = false
 /** Sessions explicitly stopped by the user — must not be auto-resumed on reopen. */
 const userStopped = new Set<string>()
+
+/**
+ * Live transcript watchers, newest-used last.
+ *
+ * One watcher per session, capped: each holds an `fs.watch` handle plus an in-memory
+ * event list, so letting a user open 50 sessions at once would leak both. Eviction is
+ * LRU over the sessions the renderer has actually subscribed to (the least recently
+ * subscribed is dropped; re-subscribing simply re-reads the file).
+ */
+const WATCHER_MAX = 8
+const watchers = new Map<string, { w: TranscriptWatcher; lastUse: number }>()
 
 const ok = <T>(data: T): IpcResult<T> => ({ ok: true, data })
 const err = (error: string, code?: string): IpcResult<never> => ({ ok: false, error, code })
@@ -51,6 +84,87 @@ function currentSessionId(): string | null {
   if (lastActiveId && sessions.get(lastActiveId)) return lastActiveId
   const list = sessions.list()
   return list.length > 0 ? list[0].id : null
+}
+
+// ------------------------------------------------- live transcript watchers
+
+function sendToWindow(channel: string, payload: unknown): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send(channel, payload)
+}
+
+/** Drop the least recently used watcher once we are over the cap. */
+function evictWatchers(): void {
+  if (watchers.size <= WATCHER_MAX) return
+  const entries = [...watchers.entries()].sort((a, b) => a[1].lastUse - b[1].lastUse)
+  while (watchers.size > WATCHER_MAX && entries.length > 0) {
+    const [id, entry] = entries.shift()!
+    entry.w.stop()
+    watchers.delete(id)
+    log.event(`transcript watcher evicted (${id.slice(0, 8)})`)
+  }
+}
+
+/**
+ * Subscribe the renderer to one session's live transcript.
+ *
+ * Starting a watcher touches NO PTY: it only opens the CLI's own JSONL read-only.
+ * A second subscribe for the same session returns the events we already hold instead
+ * of re-reading the file.
+ */
+async function subscribeTranscript(id: string): Promise<IpcResult<TranscriptSnapshot>> {
+  const meta = sessions.get(id)
+  if (!meta) return err('会话不存在')
+  const existing = watchers.get(id)
+  if (existing) {
+    existing.lastUse = Date.now()
+    return ok(existing.w.snapshot())
+  }
+  const w = new TranscriptWatcher({
+    sessionId: id,
+    cwd: meta.cwd,
+    claudeSessionId: meta.claudeSessionId,
+    cb: {
+      onDelta: (d) => sendToWindow(IPC.evtTranscript, d),
+      onAdopt: () => {
+        // A file was found that proves it holds this session's rows: that is real
+        // native history, so a future launch resumes instead of starting over.
+        sessions.updateMeta(id, { hasHistory: true })
+        persist()
+      }
+    }
+  })
+  watchers.set(id, { w, lastUse: Date.now() })
+  evictWatchers()
+  const snap = await w.start()
+  return ok(snap)
+}
+
+function unsubscribeTranscript(id: string): void {
+  const entry = watchers.get(id)
+  if (!entry) return
+  entry.w.stop()
+  watchers.delete(id)
+}
+
+/**
+ * The working directory of a session, resolved on the MAIN side.
+ *
+ * PLAN_03's read-only surfaces all take a SESSION ID rather than a path, so the
+ * renderer never gets to name a directory: it can only ask about a directory it is
+ * already driving a CLI in.
+ */
+function cwdOf(
+  id: unknown
+): { ok: true; id: string; cwd: string } | { ok: false; error: string } {
+  const sid = typeof id === 'string' ? id : ''
+  if (!sid) return { ok: false, error: '缺少会话标识' }
+  const meta = sessions.get(sid)
+  if (!meta) return { ok: false, error: '会话不存在' }
+  if (!existsSync(meta.cwd) || !statSync(meta.cwd).isDirectory()) {
+    return { ok: false, error: '该会话的工作目录已不可用：' + meta.cwd }
+  }
+  return { ok: true, id: sid, cwd: meta.cwd }
 }
 
 // --------------------------------------------------------------------- IPC
@@ -94,6 +208,32 @@ function registerIpc(): void {
     const clean = sanitizeSettingsPatch(patch as Record<string, unknown>)
     return ok(saveSettings(clean))
   })
+
+  // ---- custom title bar (frameless window) controls ----
+  // Every handler is scoped to OUR window and only touches window chrome;
+  // nothing here can reach the filesystem, the PTY or the renderer's page.
+  ipcMain.handle(IPC.windowMinimize, () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return err('窗口不可用')
+    mainWindow.minimize()
+    return ok(true)
+  })
+  ipcMain.handle(IPC.windowMaximize, () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return err('窗口不可用')
+    if (mainWindow.isMaximized()) mainWindow.unmaximize()
+    else mainWindow.maximize()
+    return ok({ maximized: mainWindow.isMaximized() })
+  })
+  ipcMain.handle(IPC.windowClose, () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return err('窗口不可用')
+    mainWindow.close()
+    return ok(true)
+  })
+  ipcMain.handle(IPC.windowState, () =>
+    ok({
+      maximized: !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized(),
+      fullScreen: !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()
+    })
+  )
 
   ipcMain.handle(IPC.sessionsList, () => ok(sessions.list()))
 
@@ -218,6 +358,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.sessionRemove, (_e, req: unknown) => {
     const r = (req || {}) as { id?: unknown }
     const id = String(r.id || '')
+    unsubscribeTranscript(id)
     sessions.remove(id)
     if (lastActiveId === id) lastActiveId = null
     persist()
@@ -280,7 +421,11 @@ function registerIpc(): void {
     return ok(model.get(id))
   })
 
-  ipcMain.handle(IPC.providersList, () => ok(listProviders()))
+  ipcMain.handle(IPC.providersList, (_e, req: unknown) => {
+    const r = (req || {}) as { refresh?: unknown }
+    // A refresh re-reads the user's own dsh inventory; nothing is ever written back.
+    return ok(listProviders(r.refresh === true))
+  })
 
   /**
    * Bind (or unbind) this session's operator.
@@ -340,8 +485,194 @@ function registerIpc(): void {
     })
   })
 
-  ipcMain.handle(IPC.modelOpenSelector, (_e, req: unknown) => {
-    const r = (req || {}) as { id?: unknown; confirm?: unknown }
+  /**
+   * Start (or re-use) the live transcript watcher for a session (PLAN_02 §2.1).
+   *
+   * Read-only against `~/.claude/projects/**`: the file is opened `'r'` and tailed by
+   * byte offset. Nothing here can touch the CLI process or the terminal.
+   */
+  ipcMain.handle(IPC.transcriptSubscribe, async (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown }
+    const id = String(r.id || '')
+    if (!id) return err('缺少会话标识')
+    return subscribeTranscript(id)
+  })
+
+  ipcMain.handle(IPC.transcriptUnsubscribe, (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown }
+    const id = String(r.id || '')
+    if (id) unsubscribeTranscript(id)
+    return ok(true)
+  })
+
+  /**
+   * Fuzzy file search inside the session's own working directory, for `@` completion.
+   *
+   * Scoped to the session cwd (never an arbitrary path), bounded in size, cached, and
+   * read-only.
+   */
+  ipcMain.handle(IPC.filesSearch, (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown; query?: unknown; refresh?: unknown }
+    const id = String(r.id || '')
+    const meta = sessions.get(id)
+    if (!meta) return err('会话不存在')
+    const query = typeof r.query === 'string' ? r.query.slice(0, 200) : ''
+    const res = searchFiles(meta.cwd, query, { refresh: r.refresh === true })
+    return ok({
+      matches: res.matches,
+      cwd: meta.cwd,
+      // `complete: false` means the index hit its entry cap — the UI says so rather
+      // than implying the workspace has exactly these files.
+      complete: res.complete,
+      indexed: res.indexed
+    })
+  })
+
+  /*
+   * ---- PLAN_03: workspace service ------------------------------------------
+   *
+   * Every one of these resolves the working directory from OUR OWN session registry
+   * (`cwdOf`) rather than accepting a path from the renderer. The renderer only ever
+   * names a session and a path RELATIVE to that session's cwd, so the worst a
+   * compromised page can do is read (never write) files it could already see through
+   * the CLI it is driving.
+   */
+  ipcMain.handle(IPC.workspaceListDir, async (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown; rel?: unknown }
+    const target = cwdOf(r.id)
+    if (!target.ok) return err(target.error)
+    const rel = typeof r.rel === 'string' ? r.rel.slice(0, 1024) : ''
+    return ok(await listDir(target.cwd, rel))
+  })
+
+  ipcMain.handle(IPC.workspacePreview, (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown; rel?: unknown }
+    const target = cwdOf(r.id)
+    if (!target.ok) return err(target.error)
+    const rel = typeof r.rel === 'string' ? r.rel.slice(0, 1024) : ''
+    return ok(readFilePreview(target.cwd, rel))
+  })
+
+  ipcMain.handle(IPC.workspaceGitStatus, async (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown; refresh?: unknown }
+    const target = cwdOf(r.id)
+    if (!target.ok) return err(target.error)
+    if (r.refresh === true) invalidateWorkspaceCache()
+    const res = await getGitStatus(target.cwd, r.refresh === true)
+    return ok(res.status)
+  })
+
+  ipcMain.handle(IPC.workspaceGitDiff, async (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown; rel?: unknown; staged?: unknown }
+    const target = cwdOf(r.id)
+    if (!target.ok) return err(target.error)
+    const rel = typeof r.rel === 'string' ? r.rel.slice(0, 1024) : ''
+    if (!rel) return err('缺少文件路径')
+    return ok(await getGitDiff(target.cwd, rel, r.staged === true))
+  })
+
+  /**
+   * Subscribe to (or drop) the workspace change ping for one session.
+   *
+   * Only one directory is watched at a time — the one the user is actually looking at —
+   * so this is a set, not a subscribe. The ping itself carries no content.
+   */
+  ipcMain.handle(IPC.workspaceWatch, (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown; on?: unknown }
+    if (r.on !== true) {
+      stopWatching()
+      return ok({ watching: null })
+    }
+    const target = cwdOf(r.id)
+    if (!target.ok) return err(target.error)
+    const mode = startWatching(target.id, target.cwd, (id) => {
+      sendToWindow(IPC.evtWorkspaceChanged, { id })
+    })
+    return ok({ watching: { id: target.id, cwd: target.cwd, mode: mode.mode } })
+  })
+
+  /**
+   * Reveal / open a workspace file.
+   *
+   * Both are path-resolved on the MAIN side from (session, relative path) for the same
+   * reason as everything else in this block: the renderer never supplies an absolute
+   * path, so it cannot ask the shell to open something outside the workspace it is
+   * already working in.
+   */
+  ipcMain.handle(IPC.workspaceReveal, (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown; rel?: unknown }
+    const target = cwdOf(r.id)
+    if (!target.ok) return err(target.error)
+    const resolved = resolveInside(target.cwd, typeof r.rel === 'string' ? r.rel : '')
+    if (!resolved.ok) return err(resolved.error)
+    if (!resolved.rel) return err('请选择具体文件')
+    shell.showItemInFolder(resolved.abs)
+    return ok(true)
+  })
+
+  ipcMain.handle(IPC.workspaceOpen, async (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown; rel?: unknown }
+    const target = cwdOf(r.id)
+    if (!target.ok) return err(target.error)
+    const resolved = resolveInside(target.cwd, typeof r.rel === 'string' ? r.rel : '')
+    if (!resolved.ok) return err(resolved.error)
+    if (!resolved.rel) return err('请选择具体文件')
+    const message = await shell.openPath(resolved.abs)
+    return message ? err(message) : ok(true)
+  })
+
+  /** Live harness facts (real pid, real start time) for the inspector's 任务 page. */  ipcMain.handle(IPC.harnessStatus, (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown }
+    const sid = String(r.id || '')
+    const meta = sessions.get(sid)
+    if (!meta) return err('会话不存在')
+    const startedAt = sessions.startedAt(sid)
+    const entry = watchers.get(sid)
+    const status: HarnessStatus = {
+      sessionId: sid,
+      live: sessions.isLive(sid),
+      pid: sessions.pid(sid),
+      startedAt,
+      // Whole minutes since the CURRENT process spawned; null when nothing is running.
+      uptimeMinutes: startedAt
+        ? Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 60_000))
+        : null,
+      cols: meta.cols,
+      rows: meta.rows,
+      attached: sessions.isAttached(sid),
+      exitCode: meta.exitCode,
+      watcherBound: !!entry && entry.w.currentFile() !== null,
+      logDir: getLogDir()
+    }
+    return ok(status)
+  })
+
+  /** Read-only Skills & MCP overview (never enables, disables or edits anything). */
+  ipcMain.handle(IPC.extensionsOverview, (_e, req: unknown) => {
+    const r = (req || {}) as { id?: unknown }
+    const sid = typeof r.id === 'string' ? r.id : ''
+    const meta = sid ? sessions.get(sid) : null
+    // No session is a valid state: report the machine-level scopes and say so.
+    return ok(scanExtensions(meta && existsSync(meta.cwd) ? meta.cwd : null))
+  })
+
+  /**
+   * Test one operator's endpoint with the user's own key — the in-app equivalent of
+   * `scripts/probe-anthropic-endpoints.mjs`. The key is read, used and dropped on the
+   * main side; only a scrubbed status line comes back.
+   */
+  ipcMain.handle(IPC.providersProbe, async (_e, req: unknown) => {
+    const r = (req || {}) as { providerId?: unknown }
+    const pid = typeof r.providerId === 'string' ? r.providerId.slice(0, 64) : ''
+    const provider = getProvider(pid)
+    if (!provider) return err('未知运营商')
+    const result = await probeProvider(provider)
+    // Provider id + outcome only: never the endpoint's key, never the body.
+    log.event(`provider probe ${provider.id} ok=${result.ok} status=${result.httpStatus}`)
+    return ok(result)
+  })
+
+  ipcMain.handle(IPC.modelOpenSelector, (_e, req: unknown) => {    const r = (req || {}) as { id?: unknown; confirm?: unknown }
     const id = String(r.id || currentSessionId() || '')
     if (r.confirm !== true) return err('需要用户确认后才能送入 /model')
     if (!id) return err('当前无会话')
@@ -421,7 +752,21 @@ function registerIpc(): void {
       live: sessions
         .list()
         .filter((x) => sessions.isLive(x.id))
-        .map((x) => ({ id: x.id, pid: sessions.pid(x.id) }))
+        .map((x) => ({
+          id: x.id,
+          pid: sessions.pid(x.id),
+          // PLAN_02: proving that a view switch never re-spawns a PTY also needs the
+          // session's geometry, which ConPTY would change if it were re-created.
+          cols: x.cols,
+          rows: x.rows
+        })),
+      // Live transcript watchers (count and bound state only — never file contents).
+      watchers: [...watchers.entries()].map(([id, e]) => ({
+        id,
+        bound: e.w.currentFile() !== null
+      })),
+      // PLAN_03: the workspace change watcher. Cwd + mode only; it carries no content.
+      workspaceWatch: watchState()
     })
   })
 
@@ -446,11 +791,38 @@ function registerIpc(): void {
 
 function sanitizeSettingsPatch(raw: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
+  const clamp = (v: unknown, lo: number, hi: number): number | null =>
+    typeof v === 'number' && Number.isFinite(v)
+      ? Math.max(lo, Math.min(hi, Math.round(v)))
+      : null
   if (raw.theme === 'light' || raw.theme === 'dark' || raw.theme === 'system') out.theme = raw.theme
-  if (typeof raw.sidebarWidth === 'number') out.sidebarWidth = raw.sidebarWidth
+  const sw = clamp(raw.sidebarWidth, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
+  if (sw !== null) out.sidebarWidth = sw
   if (typeof raw.sidebarCollapsed === 'boolean') out.sidebarCollapsed = raw.sidebarCollapsed
   if (typeof raw.terminalFontSize === 'number') out.terminalFontSize = raw.terminalFontSize
   if (typeof raw.terminalFontFamily === 'string') out.terminalFontFamily = raw.terminalFontFamily
+  if (typeof raw.inspectorOpen === 'boolean') out.inspectorOpen = raw.inspectorOpen
+  const iw = clamp(raw.inspectorWidth, INSPECTOR_WIDTH_MIN, INSPECTOR_WIDTH_MAX)
+  if (iw !== null) out.inspectorWidth = iw
+  if (
+    raw.inspectorTab === 'files' ||
+    raw.inspectorTab === 'diff' ||
+    raw.inspectorTab === 'tasks' ||
+    raw.inspectorTab === 'terminal'
+  ) {
+    out.inspectorTab = raw.inspectorTab
+  }
+  if (
+    raw.defaultViewMode === 'chat' ||
+    raw.defaultViewMode === 'split' ||
+    raw.defaultViewMode === 'terminal'
+  ) {
+    out.defaultViewMode = raw.defaultViewMode
+  }
+  if (raw.terminalDock === 'stage' || raw.terminalDock === 'right' || raw.terminalDock === 'bottom') {
+    out.terminalDock = raw.terminalDock
+  }
+  if (typeof raw.showThinking === 'boolean') out.showThinking = raw.showThinking
   if (typeof raw.lastCwd === 'string') out.lastCwd = raw.lastCwd
   if (Array.isArray(raw.projects))
     out.projects = (raw.projects as unknown[]).filter((x) => typeof x === 'string').slice(0, 50)
@@ -480,15 +852,38 @@ function attachGuards(win: BrowserWindow): void {
   })
 }
 
+function pushWindowState(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send(IPC.evtWindowState, {
+    maximized: mainWindow.isMaximized(),
+    fullScreen: mainWindow.isFullScreen()
+  })
+}
+
 function createWindow(): void {
   const settings = loadSettings()
+  // Automated CDP acceptance suites pass --remote-debugging-port (or CLAUDEDESK_HEADLESS=1).
+  // Keep their BrowserWindow hidden & off-taskbar so background QA never pops up or steals focus.
+  const isAutomatedTest =
+    process.env['CLAUDEDESK_HEADLESS'] === '1' ||
+    process.argv.some((a) => a.startsWith('--remote-debugging-port'))
+  // The renderer draws its own title bar, so the OS frame is removed. On Windows a
+  // frameless window keeps its native resize border, snap layouts and shadow as long
+  // as `thickFrame` stays on (the default), so nothing about window handling is lost.
+  const effectiveDark =
+    settings.theme === 'dark' || (settings.theme === 'system' && nativeTheme.shouldUseDarkColors)
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 900,
     minHeight: 600,
     show: false,
-    backgroundColor: settings.theme === 'dark' ? '#1a1a1a' : '#f7f7f5',
+    skipTaskbar: isAutomatedTest,
+    paintWhenInitiallyHidden: true,
+    frame: false,
+    thickFrame: true,
+    // Match the resolved theme before the first paint so there is no white flash.
+    backgroundColor: effectiveDark ? '#1b1b1a' : '#f7f7f5',
     autoHideMenuBar: true,
     title: 'ClaudeDesk',
     webPreferences: {
@@ -504,8 +899,18 @@ function createWindow(): void {
   attachGuards(mainWindow)
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow?.show()
+    if (!isAutomatedTest) {
+      mainWindow?.show()
+    }
+    pushWindowState()
   })
+
+  // Keep the title bar's maximize/restore glyph honest: the user can also
+  // maximize by dragging the window to the top edge or double-clicking it.
+  mainWindow.on('maximize', pushWindowState)
+  mainWindow.on('unmaximize', pushWindowState)
+  mainWindow.on('enter-full-screen', pushWindowState)
+  mainWindow.on('leave-full-screen', pushWindowState)
 
   mainWindow.on('closed', () => {
     sessions.setWindow(null)
@@ -603,11 +1008,18 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     quitting = true
+    for (const [, entry] of watchers) entry.w.stop()
+    watchers.clear()
+    stopWatching()
     sessions.disposeAll()
     persist()
   })
 
   process.on('exit', () => {
-    if (!quitting) sessions.disposeAll()
+    if (!quitting) {
+      for (const [, entry] of watchers) entry.w.stop()
+      stopWatching()
+      sessions.disposeAll()
+    }
   })
 }

@@ -1,6 +1,8 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+// Tokens first: the light/dark palettes must exist before any rule resolves a var.
+import './styles/tokens.css'
 import './styles/global.css'
 import '@xterm/xterm/css/xterm.css'
 

@@ -1,0 +1,165 @@
+/* =============================================================================
+   ClaudeDesk — Design Tokens (PLAN_01 §2.2)
+
+   Two complete palettes (light + dark), activated by `data-theme` on <html>.
+   Every colour in the app resolves to a token here; no component hard-codes a hex.
+
+   Layer order (light -> dark), from the outside in:
+     --bg-app        the window backdrop (behind/around every panel)
+     --bg-rail       the 48px activity rail
+     --bg-sidebar    the project/session sidebar
+     --bg-surface    cards, dialogs, the central stage
+     --bg-elevated   things floating above the surface (pops, toasts, banners)
+     --bg-inset      recessed wells (inputs, chips, empty notes)
+   Interactions:
+     --bg-hover      pointer-over row
+     --bg-active     selected row / pressed
+
+   Legacy names (`--bg-panel`, `--bg-inset`, `--danger`, `--term-bg`, …) are kept as
+   aliases below so the existing components keep working unchanged while the new
+   tokens are adopted everywhere new code is written.
+   ============================================================================= */
+
+:root {
+  color-scheme: light;
+
+  /* ---------------------------------------------------------------- surfaces */
+  --bg-app: #f4f4f2;
+  --bg-rail: #ecece6;
+  --bg-sidebar: #f3f3ef;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-inset: #f2f2ee;
+  --bg-hover: rgba(0, 0, 0, 0.045);
+  --bg-active: rgba(0, 0, 0, 0.075);
+  --bg-scrim: rgba(20, 20, 18, 0.28);
+
+  /* ------------------------------------------------------------------- text */
+  --text-primary: #1f1f1e;
+  --text-secondary: #5c5c58;
+  --text-tertiary: #8a8a84;
+  --text-inverse: #ffffff;
+
+  /* ------------------------------------------------------------------ lines */
+  --border-subtle: rgba(0, 0, 0, 0.08);
+  --border-default: rgba(0, 0, 0, 0.12);
+  --border-strong: rgba(0, 0, 0, 0.16);
+
+  /* ---------------------------------------------------------------- accents */
+  --accent: #c96442;
+  --accent-hover: #b4553a;
+  --accent-soft: rgba(201, 100, 66, 0.12);
+  --accent-text: #ffffff;
+  --accent-ring: rgba(201, 100, 66, 0.32);
+
+  /* --------------------------------------------------------------- semantic */
+  --ok: #3f8f5a;
+  --warn: #b9803b;
+  --err: #c04a41;
+  --info: #4a7ba7;
+  --ok-soft: rgba(63, 143, 90, 0.14);
+  --warn-soft: rgba(185, 128, 59, 0.16);
+  --err-soft: rgba(192, 74, 65, 0.14);
+  --info-soft: rgba(74, 123, 167, 0.14);
+
+  /* ------------------------------------------------------------- typography */
+  --text-xs: 10.5px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 18px;
+  --font-ui: -apple-system, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
+    "PingFang SC", system-ui, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, "Sarasa Mono SC",
+    "Microsoft YaHei Mono", monospace;
+
+  /* ------------------------------------------------------------- elevation */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.12);
+  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.2);
+
+  /* ----------------------------------------------------------------- shapes */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* ----------------------------------------------------------------- motion */
+  --dur-fast: 120ms;
+  --dur-med: 160ms;
+  --dur-slow: 200ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* ------------------------------------------------------------ chrome size */
+  --titlebar-h: 36px;
+  --activity-w: 48px;
+  --sidebar-w-min: 200px;
+  --sidebar-w-max: 420px;
+  --inspector-w-min: 260px;
+  --inspector-w-max: 560px;
+  /* Floor for the central stage; mirrors STAGE_MIN_WIDTH in shared/types.ts so the
+     drag clamps and the CSS layout agree on the same number. */
+  --stage-min-w: 320px;
+  --rail-width: 260px;
+  /* PLAN_03: the inspector's tab strip is pinned to an exact height because the
+     right-docked terminal is positioned just below it — the two must not drift. */
+  --inspector-tabs-h: 34px;
+  /* Height of a bottom-docked terminal; the stage reserves the same band so the
+     Composer is never covered by it. */
+  --dock-h: 34vh;
+
+  /* ------------------------------------------------------- terminal canvas */
+  --term-bg: #ffffff;
+  --term-fg: #1f1f1e;
+
+  /* -------- legacy aliases (kept so existing rules keep resolving) -------- */
+  --bg-panel: var(--bg-surface);
+  --danger: var(--err);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-app: #171716;
+  --bg-rail: #121211;
+  --bg-sidebar: #1b1b1a;
+  --bg-surface: #212120;
+  --bg-elevated: #2a2a28;
+  --bg-inset: #171716;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(255, 255, 255, 0.095);
+  --bg-scrim: rgba(0, 0, 0, 0.5);
+
+  --text-primary: #f0f0ec;
+  --text-secondary: #b4b4ac;
+  --text-tertiary: #82827a;
+  --text-inverse: #1a1a19;
+
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --border-default: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.17);
+
+  --accent: #d97757;
+  --accent-hover: #e28a6c;
+  --accent-soft: rgba(217, 119, 87, 0.16);
+  --accent-text: #1a1a19;
+  --accent-ring: rgba(217, 119, 87, 0.36);
+
+  --ok: #5aa877;
+  --warn: #d3a05e;
+  --err: #d57067;
+  --info: #6fa0c9;
+  --ok-soft: rgba(90, 168, 119, 0.16);
+  --warn-soft: rgba(211, 160, 94, 0.16);
+  --err-soft: rgba(213, 112, 103, 0.16);
+  --info-soft: rgba(111, 160, 201, 0.16);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 6px 22px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 18px 50px rgba(0, 0, 0, 0.62);
+
+  --term-bg: #1c1c1b;
+  --term-fg: #e6e6e0;
+}
+
+/* High-DPI note: all sizes above are CSS px, so 125% / 150% Windows scaling is
+   handled by the OS compositor — nothing here is fractional-pixel fragile. */

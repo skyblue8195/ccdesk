@@ -29,8 +29,8 @@ export interface HistoryPick {
   turnCount: number
 }
 
-/** Which surface the stage shows for the active session. */
-export type ViewMode = 'terminal' | 'conversation'
+/** Which surface the stage shows for the active session (PLAN_01 three-way). */
+export type ViewMode = 'chat' | 'split' | 'terminal'
 
 export interface State {
   ready: boolean
@@ -38,9 +38,9 @@ export interface State {
   liveIds: string[]
   activeId: string | null
   /**
-   * Terminal (native PTY, the single interaction surface) or Conversation
-   * (read-only transcript of what the CLI already recorded). Switching this
-   * NEVER touches a PTY.
+   * Terminal (native PTY), Chat (read-only transcript until PLAN_02 lands the
+   * streaming timeline) or Split (both, side by side). Switching this NEVER
+   * touches a PTY: the terminal stays mounted in every mode.
    */
   viewMode: ViewMode
   /** Reason the active session's PTY exited (for the resume banner). */

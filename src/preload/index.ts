@@ -1,13 +1,24 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import { IPC, MAX_INPUT_CHUNK } from '../shared/ipc'
 import type {
   AppSettings,
   CliInfo,
+  ExtensionsOverview,
+  FileMatch,
+  FilePreview,
+  GitDiff,
+  GitStatus,
+  HarnessStatus,
   HistoryEntry,
+  InteractionHint,
   IpcResult,
   ProviderInfo,
+  ProviderProbeResult,
   SessionMeta,
-  SessionStatus
+  SessionStatus,
+  TranscriptDelta,
+  TranscriptSnapshot,
+  WorkspaceListing
 } from '../shared/types'
 
 /**
@@ -42,6 +53,14 @@ const api = {
   patchSettings: (
     patch: Partial<AppSettings>
   ): Promise<IpcResult<AppSettings>> => ipcRenderer.invoke(IPC.settingsPatch, patch),
+
+  // ------------------------------------------------------- window (title bar)
+  windowMinimize: (): Promise<IpcResult<boolean>> => ipcRenderer.invoke(IPC.windowMinimize),
+  windowToggleMaximize: (): Promise<IpcResult<{ maximized: boolean }>> =>
+    ipcRenderer.invoke(IPC.windowMaximize),
+  windowClose: (): Promise<IpcResult<boolean>> => ipcRenderer.invoke(IPC.windowClose),
+  windowState: (): Promise<IpcResult<{ maximized: boolean; fullScreen: boolean }>> =>
+    ipcRenderer.invoke(IPC.windowState),
 
   // ---------------------------------------------------------------- sessions
   listSessions: (): Promise<IpcResult<SessionMeta[]>> => ipcRenderer.invoke(IPC.sessionsList),
@@ -119,6 +138,96 @@ const api = {
   getTranscript: (id: string): Promise<IpcResult<unknown>> =>
     ipcRenderer.invoke(IPC.transcriptGet, { id: asString(id, 128) }),
 
+  /**
+   * PLAN_02: subscribe to the live JSONL transcript of one session.
+   *
+   * Returns the current snapshot (events + real token usage) and starts an
+   * incremental watcher on the main side. Read-only against `~/.claude`.
+   */
+  subscribeTranscript: (id: string): Promise<IpcResult<TranscriptSnapshot>> =>
+    ipcRenderer.invoke(IPC.transcriptSubscribe, { id: asString(id, 128) }),
+  unsubscribeTranscript: (id: string): Promise<IpcResult<boolean>> =>
+    ipcRenderer.invoke(IPC.transcriptUnsubscribe, { id: asString(id, 128) }),
+
+  /** `@` completion: fuzzy search of the session's own working directory. */
+  searchFiles: (
+    id: string,
+    query: string,
+    refresh = false
+  ): Promise<IpcResult<{ matches: FileMatch[]; cwd: string; complete: boolean; indexed: number }>> =>
+    ipcRenderer.invoke(IPC.filesSearch, {
+      id: asString(id, 128),
+      query: asString(query, 200),
+      refresh: refresh === true
+    }),
+
+  // ------------------------------------------------- PLAN_03: workspace service
+  // The renderer names a SESSION and a path RELATIVE to that session's cwd; the main
+  // side resolves the directory itself and re-validates containment. Nothing here can
+  // be pointed at an arbitrary absolute path.
+  listDir: (id: string, rel = ''): Promise<IpcResult<WorkspaceListing>> =>
+    ipcRenderer.invoke(IPC.workspaceListDir, {
+      id: asString(id, 128),
+      rel: asString(rel, 1024)
+    }),
+  previewFile: (id: string, rel: string): Promise<IpcResult<FilePreview>> =>
+    ipcRenderer.invoke(IPC.workspacePreview, {
+      id: asString(id, 128),
+      rel: asString(rel, 1024)
+    }),
+  gitStatus: (id: string, refresh = false): Promise<IpcResult<GitStatus>> =>
+    ipcRenderer.invoke(IPC.workspaceGitStatus, {
+      id: asString(id, 128),
+      refresh: refresh === true
+    }),
+  gitDiff: (id: string, rel: string, staged = false): Promise<IpcResult<GitDiff>> =>
+    ipcRenderer.invoke(IPC.workspaceGitDiff, {
+      id: asString(id, 128),
+      rel: asString(rel, 1024),
+      staged: staged === true
+    }),
+  /**
+   * Subscribe (or not) to change pings for one session's working directory.
+   */
+  watchWorkspace: (id: string, on: boolean): Promise<IpcResult<unknown>> =>
+    ipcRenderer.invoke(IPC.workspaceWatch, { id: asString(id, 128), on: on === true }),
+  /** Reveal a workspace file in the OS file manager (path resolved in main). */
+  revealInFolder: (id: string, rel: string): Promise<IpcResult<boolean>> =>
+    ipcRenderer.invoke(IPC.workspaceReveal, {
+      id: asString(id, 128),
+      rel: asString(rel, 1024)
+    }),
+  /** Hand a workspace file to the OS default application (path resolved in main). */
+  openInDefaultApp: (id: string, rel: string): Promise<IpcResult<boolean>> =>
+    ipcRenderer.invoke(IPC.workspaceOpen, {
+      id: asString(id, 128),
+      rel: asString(rel, 1024)
+    }),
+  harnessStatus: (id: string): Promise<IpcResult<HarnessStatus>> =>
+    ipcRenderer.invoke(IPC.harnessStatus, { id: asString(id, 128) }),
+
+  /** Read-only Skills & MCP overview. Enables/disables nothing. */
+  extensions: (id?: string): Promise<IpcResult<ExtensionsOverview>> =>
+    ipcRenderer.invoke(IPC.extensionsOverview, { id: asString(id || '', 128) }),
+  /** Live connectivity test for one operator (no credential ever comes back). */
+  probeProvider: (providerId: string): Promise<IpcResult<ProviderProbeResult>> =>
+    ipcRenderer.invoke(IPC.providersProbe, { providerId: asString(providerId, 64) }),
+
+  /**
+   * Absolute path of a dropped/selected file (Electron `webUtils`).
+   *
+   * Adapted from Electron's documented pattern: sandboxed renderers cannot read
+   * `File.path`, so the path is resolved in the preload, where the real File object
+   * is still reachable. Returns '' when the drop carried no real file.
+   */
+  pathForFile: (file: File): string => {
+    try {
+      return webUtils.getPathForFile(file) || ''
+    } catch {
+      return ''
+    }
+  },
+
   // ---------------------------------------------------------------- terminal io
   writePty: (id: string, data: string): Promise<IpcResult<boolean>> => {
     const sid = asString(id, 128)
@@ -157,7 +266,17 @@ const api = {
     subscribe(IPC.evtSessionStatus, cb),
   onModelChanged: (cb: (p: { id: string; view: unknown }) => void): (() => void) =>
     subscribe(IPC.evtModelChanged, cb),
-  onCliChanged: (cb: (info: CliInfo) => void): (() => void) => subscribe(IPC.evtCliChanged, cb)
+  onCliChanged: (cb: (info: CliInfo) => void): (() => void) => subscribe(IPC.evtCliChanged, cb),
+  onWindowState: (cb: (p: { maximized: boolean; fullScreen: boolean }) => void): (() => void) =>
+    subscribe(IPC.evtWindowState, cb),
+  /** PLAN_02: incremental chat events (new events + in-place patches). */
+  onTranscript: (cb: (d: TranscriptDelta) => void): (() => void) => subscribe(IPC.evtTranscript, cb),
+  /** PLAN_02: the CLI looks like it is waiting for input on the PTY. */
+  onInteraction: (cb: (h: InteractionHint) => void): (() => void) =>
+    subscribe(IPC.evtInteraction, cb),
+  /** PLAN_03: something changed inside a watched working directory (a ping only). */
+  onWorkspaceChanged: (cb: (p: { id: string }) => void): (() => void) =>
+    subscribe(IPC.evtWorkspaceChanged, cb)
 }
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {

@@ -1,5 +1,5 @@
 /**
- * Bottom-right model control.
+ * Model + operator (运营商) control, docked into the workspace header.
  *
  * Contract (strict, from the brief):
  *  - Show the REAL concrete model identifier whenever we can read one.
@@ -9,10 +9,15 @@
  *  - Switching is delegated to the native /model selector; we never restart the
  *    session to fake a switch.
  *
- * Extension (user request): "给 claude code 加上切换模型的时候，可以看到运营商".
- * The dock now also shows WHICH operator (运营商) is paying for this session —
- * the one bound from the user's dsh config, or the one matching the machine's
- * global endpoint — so a single key can be kept from carrying every session.
+ * The dock also shows WHICH operator is paying for this session — the one bound
+ * from the user's dsh config, or the one matching the machine's global endpoint —
+ * so a single key can be kept from carrying every session.
+ *
+ * PLAN_01 moved this control from a floating bottom-right bubble into the workspace
+ * header: the header already carries the session identity and connection state,
+ * and PLAN_02 needs the bottom of the stage free for its Composer. Class names are
+ * unchanged (`.model-dock`, `.provider-btn`, `.model-btn`, `.model-label`) because
+ * the acceptance suites address them.
  */
 
 import type { ModelView } from '../api'
@@ -21,10 +26,6 @@ import { displayModelName } from '../lib/format'
 interface Props {
   view: ModelView | null
   loading: boolean
-  connLabel: string
-  connClass: 'ok' | 'warn' | 'err' | 'idle'
-  cwd: string
-  shortPath: string
   /** Opens the native /model selector inside the PTY. */
   onOpen: () => void
   /** Opens the operator picker (dsh operators). */
@@ -35,10 +36,6 @@ interface Props {
 export default function ModelDock({
   view,
   loading,
-  connLabel,
-  connClass,
-  cwd,
-  shortPath,
   onOpen,
   onProvider,
   onInfo
@@ -55,24 +52,11 @@ export default function ModelDock({
 
   return (
     <div className="model-dock">
-      <span className="chip" title={cwd}>
-        <span className={'dot ' + connClass} />
-        <span
-          style={{
-            fontFamily: 'var(--font-mono)',
-            fontSize: 11,
-            maxWidth: 220,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis'
-          }}
-        >
-          {shortPath}
-        </span>
-        <span style={{ color: 'var(--text-tertiary)' }}>·</span>
-        <span>{connLabel}</span>
-      </span>
-
-      <button className={'provider-btn' + (view?.providerBound ? ' bound' : '')} title={providerTitle} onClick={onProvider}>
+      <button
+        className={'provider-btn' + (view?.providerBound ? ' bound' : '')}
+        title={providerTitle}
+        onClick={onProvider}
+      >
         <span className="provider-k">运营商</span>
         <span className="provider-v">{provider || '未识别'}</span>
         {view?.providerBound && <span className="tag ok">已绑定</span>}

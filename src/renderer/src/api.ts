@@ -8,12 +8,23 @@
 import type {
   AppSettings,
   CliInfo,
+  ExtensionsOverview,
+  FileMatch,
+  FilePreview,
+  GitDiff,
+  GitStatus,
+  HarnessStatus,
   HistoryEntry,
+  InteractionHint,
   IpcResult,
   ProviderInfo,
+  ProviderProbeResult,
   SessionMeta,
   SessionStatus,
-  TranscriptMessage
+  TranscriptDelta,
+  TranscriptMessage,
+  TranscriptSnapshot,
+  WorkspaceListing
 } from '@shared/types'
 
 export interface ModelView {
@@ -35,6 +46,14 @@ export interface TranscriptResult {
   available: boolean
 }
 
+export interface FileSearchResult {
+  matches: FileMatch[]
+  cwd: string
+  /** False when the workspace index hit its entry cap. */
+  complete: boolean
+  indexed: number
+}
+
 export interface AppInfo {
   name: string
   version: string
@@ -51,6 +70,9 @@ export interface DiagInfo {
   cli: { exe: string | null; baseArgsCount: number }
   sessionCount: number
   liveCount: number
+  live?: Array<{ id: string; pid: number | null; cols?: number; rows?: number }>
+  watchers?: Array<{ id: string; bound: boolean }>
+  workspaceWatch?: { id: string; cwd: string; mode: 'watch' | 'poll' } | null
 }
 
 export interface ClaudeDeskBridge {
@@ -60,6 +82,13 @@ export interface ClaudeDeskBridge {
 
   getSettings: () => Promise<IpcResult<AppSettings>>
   patchSettings: (patch: Partial<AppSettings>) => Promise<IpcResult<AppSettings>>
+
+  // ---- custom (frameless) title bar window controls ----
+  windowMinimize: () => Promise<IpcResult<boolean>>
+  windowToggleMaximize: () => Promise<IpcResult<{ maximized: boolean }>>
+  windowClose: () => Promise<IpcResult<boolean>>
+  windowState: () => Promise<IpcResult<{ maximized: boolean; fullScreen: boolean }>>
+  onWindowState: (cb: (p: { maximized: boolean; fullScreen: boolean }) => void) => () => void
 
   listSessions: () => Promise<IpcResult<SessionMeta[]>>
   createSession: (req: { cwd: string; title?: string }) => Promise<IpcResult<SessionMeta>>
@@ -97,6 +126,29 @@ export interface ClaudeDeskBridge {
   }) => Promise<IpcResult<unknown>>
   getTranscript: (id: string) => Promise<IpcResult<TranscriptResult>>
 
+  // ---- PLAN_03: workspace service + extensions centre ----
+  listDir: (id: string, rel?: string) => Promise<IpcResult<WorkspaceListing>>
+  previewFile: (id: string, rel: string) => Promise<IpcResult<FilePreview>>
+  gitStatus: (id: string, refresh?: boolean) => Promise<IpcResult<GitStatus>>
+  gitDiff: (id: string, rel: string, staged?: boolean) => Promise<IpcResult<GitDiff>>
+  watchWorkspace: (id: string, on: boolean) => Promise<IpcResult<unknown>>
+  revealInFolder: (id: string, rel: string) => Promise<IpcResult<boolean>>
+  openInDefaultApp: (id: string, rel: string) => Promise<IpcResult<boolean>>
+  harnessStatus: (id: string) => Promise<IpcResult<HarnessStatus>>
+  extensions: (id?: string) => Promise<IpcResult<ExtensionsOverview>>
+  probeProvider: (providerId: string) => Promise<IpcResult<ProviderProbeResult>>
+
+  // ---- PLAN_02: live transcript stream + composer helpers ----
+  subscribeTranscript: (id: string) => Promise<IpcResult<TranscriptSnapshot>>
+  unsubscribeTranscript: (id: string) => Promise<IpcResult<boolean>>
+  searchFiles: (
+    id: string,
+    query: string,
+    refresh?: boolean
+  ) => Promise<IpcResult<FileSearchResult>>
+  /** Absolute path of a dropped file (sandboxed renderers cannot read `File.path`). */
+  pathForFile: (file: File) => string
+
   pickDirectory: () => Promise<IpcResult<string | null>>
   pickExecutable: () => Promise<IpcResult<string | null>>
   openPath: (p: string) => Promise<IpcResult<boolean>>
@@ -112,6 +164,12 @@ export interface ClaudeDeskBridge {
   onSessionStatus: (cb: (s: SessionMeta) => void) => () => void
   onModelChanged: (cb: (p: { id: string; view: ModelView }) => void) => () => void
   onCliChanged: (cb: (info: CliInfo) => void) => () => void
+  /** PLAN_02: incremental chat events for the live timeline. */
+  onTranscript: (cb: (d: TranscriptDelta) => void) => () => void
+  /** PLAN_02: the CLI appears to be waiting for input on the PTY. */
+  onInteraction: (cb: (h: InteractionHint) => void) => () => void
+  /** PLAN_03: a watched working directory changed (a ping; re-read state yourself). */
+  onWorkspaceChanged: (cb: (p: { id: string }) => void) => () => void
 }
 
 declare global {

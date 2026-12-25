@@ -6,7 +6,7 @@
  */
 
 import type { SessionMeta } from '@shared/types'
-import { api, unwrap, type TranscriptResult } from '../api'
+import { api, unwrap } from '../api'
 import type { Action } from './store'
 
 export interface Dispatcher {
@@ -170,14 +170,5 @@ export async function unbindProvider(dispatch: Dispatcher, id: string): Promise<
     makeToast(dispatch, 'info', '已取消绑定，该会话跟随本机默认配置')
   } catch (e) {
     makeToast(dispatch, 'err', (e as Error).message)
-  }
-}
-
-/** Read-only transcript for 对话模式. Never writes to the PTY. */
-export async function loadTranscript(id: string): Promise<TranscriptResult | null> {
-  try {
-    return await unwrap(api.getTranscript(id))
-  } catch {
-    return null
   }
 }

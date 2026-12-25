@@ -1,7 +1,17 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { DEFAULT_SETTINGS, type AppSettings } from '../shared/types'
+import {
+  DEFAULT_SETTINGS,
+  INSPECTOR_WIDTH_MAX,
+  INSPECTOR_WIDTH_MIN,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  type AppSettings,
+  type InspectorTab,
+  type TerminalDock,
+  type ViewModeSetting
+} from '../shared/types'
 import { log } from './logger'
 
 /**
@@ -37,17 +47,36 @@ function normalize(s: AppSettings): AppSettings {
     const v = typeof n === 'number' && Number.isFinite(n) ? n : d
     return Math.max(lo, Math.min(hi, Math.round(v)))
   }
+  const viewMode = (v: unknown): ViewModeSetting =>
+    v === 'chat' || v === 'split' || v === 'terminal' ? v : DEFAULT_SETTINGS.defaultViewMode
+  const inspectorTab = (v: unknown): InspectorTab =>
+    v === 'files' || v === 'diff' || v === 'tasks' || v === 'terminal'
+      ? v
+      : DEFAULT_SETTINGS.inspectorTab
+  const terminalDock = (v: unknown): TerminalDock =>
+    v === 'right' || v === 'bottom' ? v : 'stage'
   return {
     ...s,
-    version: 2,
+    version: 5,
     theme: s.theme === 'dark' || s.theme === 'system' ? s.theme : 'light',
-    sidebarWidth: clamp(s.sidebarWidth, 180, 520, 260),
+    sidebarWidth: clamp(s.sidebarWidth, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX, 260),
     sidebarCollapsed: !!s.sidebarCollapsed,
     terminalFontSize: clamp(s.terminalFontSize, 10, 28, 14),
     terminalFontFamily:
       typeof s.terminalFontFamily === 'string' && s.terminalFontFamily.trim().length > 0
         ? s.terminalFontFamily
         : DEFAULT_SETTINGS.terminalFontFamily,
+    inspectorOpen: !!s.inspectorOpen,
+    inspectorWidth: clamp(
+      s.inspectorWidth,
+      INSPECTOR_WIDTH_MIN,
+      INSPECTOR_WIDTH_MAX,
+      DEFAULT_SETTINGS.inspectorWidth
+    ),
+    inspectorTab: inspectorTab(s.inspectorTab),
+    defaultViewMode: viewMode(s.defaultViewMode),
+    showThinking: !!s.showThinking,
+    terminalDock: terminalDock(s.terminalDock),
     projects: Array.isArray(s.projects)
       ? s.projects.filter((p) => typeof p === 'string').slice(0, 50)
       : []

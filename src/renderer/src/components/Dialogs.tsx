@@ -1,15 +1,15 @@
 /**
- * App dialogs: new session, native history, settings, about/diagnostics, model
- * info, and the session-level task editor.
+ * App dialogs: new session, native history, about/diagnostics, model info, and the
+ * session-level task editor. The 配置与扩展中心 lives in `components/settings/` and
+ * reuses the `Dialog` shell below.
  *
  * Every dialog is a dumb controlled view; App owns state and side effects.
  */
 
 import { useEffect, useMemo, useState } from 'react'
-import type { AppSettings, CliInfo, HistoryEntry, SessionMeta } from '@shared/types'
+import type { AppSettings, HistoryEntry, SessionMeta } from '@shared/types'
 import type { AppInfo, DiagInfo, ModelView } from '../api'
 import { basename, relativeTime, shortPath } from '../lib/format'
-import { DEFAULT_SETTINGS } from '@shared/types'
 import { IconClose, IconExternal } from './icons'
 
 export interface DialogProps {
@@ -217,183 +217,6 @@ export function HistoryDialog({
   )
 }
 
-// =========================================================== settings
-
-export interface SettingsProps extends DialogProps {
-  settings: AppSettings
-  cli: CliInfo | null
-  onPatch: (patch: Partial<AppSettings>) => Promise<void>
-  onRedetect: () => Promise<void>
-  onPickExecutable: () => Promise<string | null>
-  onRevealLogs: () => void
-}
-
-export function SettingsDialog({
-  settings,
-  cli,
-  onPatch,
-  onRedetect,
-  onPickExecutable,
-  onRevealLogs,
-  onClose
-}: SettingsProps): React.JSX.Element {
-  const [tab, setTab] = useState<'appearance' | 'terminal' | 'cli'>('appearance')
-  const [busy, setBusy] = useState(false)
-
-  const setTheme = (theme: 'light' | 'dark' | 'system'): void => void onPatch({ theme })
-
-  return (
-    <Dialog title="设置" desc="仅影响 ClaudeDesk 自身的显示；不改动本机 CLI、登录或全局配置。" onClose={onClose} wide>
-      <div className="settings-tabs" style={{ padding: 0, marginBottom: 14 }}>
-        <button className={'stab' + (tab === 'appearance' ? ' active' : '')} onClick={() => setTab('appearance')}>
-          外观
-        </button>
-        <button className={'stab' + (tab === 'terminal' ? ' active' : '')} onClick={() => setTab('terminal')}>
-          终端
-        </button>
-        <button className={'stab' + (tab === 'cli' ? ' active' : '')} onClick={() => setTab('cli')}>
-          CLI 与诊断
-        </button>
-      </div>
-
-      {tab === 'appearance' && (
-        <>
-          <div className="field">
-            <label className="field-label">主题</label>
-            <div className="seg">
-              {(['light', 'dark', 'system'] as const).map((t) => (
-                <button
-                  key={t}
-                  className={'seg-btn' + (settings.theme === t ? ' active' : '')}
-                  onClick={() => setTheme(t)}
-                >
-                  {t === 'light' ? '浅色' : t === 'dark' ? '深色' : '跟随系统'}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="field">
-            <label className="field-label">侧栏宽度</label>
-            <div className="slider-row">
-              <input
-                type="range"
-                min={200}
-                max={460}
-                value={settings.sidebarWidth}
-                onChange={(e) => void onPatch({ sidebarWidth: Number(e.target.value) })}
-              />
-              <span className="slider-val">{settings.sidebarWidth}px</span>
-            </div>
-          </div>
-        </>
-      )}
-
-      {tab === 'terminal' && (
-        <>
-          <div className="field">
-            <label className="field-label">字号</label>
-            <div className="slider-row">
-              <input
-                type="range"
-                min={10}
-                max={26}
-                value={settings.terminalFontSize}
-                onChange={(e) => void onPatch({ terminalFontSize: Number(e.target.value) })}
-              />
-              <span className="slider-val">{settings.terminalFontSize}px</span>
-            </div>
-            <div className="field-help">也可在终端内用 Ctrl + 加号 / 减号 / 0 临时缩放。</div>
-          </div>
-          <div className="field">
-            <label className="field-label">等宽字体（支持中英文对齐）</label>
-            <input
-              className="input"
-              value={settings.terminalFontFamily}
-              onChange={(e) => void onPatch({ terminalFontFamily: e.target.value })}
-            />
-            <div className="field-help">建议使用 Cascadia Mono / Consolas / Sarasa Mono SC 等。</div>
-          </div>
-          <button
-            className="btn ghost"
-            onClick={() =>
-              void onPatch({
-                terminalFontSize: DEFAULT_SETTINGS.terminalFontSize,
-                terminalFontFamily: DEFAULT_SETTINGS.terminalFontFamily
-              })
-            }
-          >
-            恢复默认
-          </button>
-        </>
-      )}
-
-      {tab === 'cli' && (
-        <>
-          <div className="stat-grid">
-            <div className="stat">
-              <div className="stat-k">状态</div>
-              <div className="stat-v">{cli?.found ? '已找到' : '未找到'}</div>
-            </div>
-            <div className="stat">
-              <div className="stat-k">版本</div>
-              <div className="stat-v">{cli?.version || '—'}</div>
-            </div>
-            <div className="stat" style={{ gridColumn: '1 / -1' }}>
-              <div className="stat-k">启动程序</div>
-              <div className="stat-v" title={cli?.executable || ''}>
-                {cli?.executable || '—'}
-              </div>
-            </div>
-            <div className="stat" style={{ gridColumn: '1 / -1' }}>
-              <div className="stat-k">来源</div>
-              <div className="stat-v muted">
-                {cli?.source === 'settings'
-                  ? '设置中指定'
-                  : cli?.source === 'npm-global-native'
-                    ? 'npm 全局目录中的原生 claude.exe'
-                    : cli?.source === 'path-scan'
-                      ? 'PATH 扫描'
-                      : cli?.source === 'npm-global-node-entry'
-                        ? 'node.exe 运行 npm 入口'
-                        : '未找到'}
-              </div>
-            </div>
-          </div>
-          <div className="row-gap" style={{ marginBottom: 14 }}>
-            <button
-              className="btn ghost"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true)
-                await onRedetect()
-                setBusy(false)
-              }}
-            >
-              {busy ? '检测中…' : '重新检测 CLI'}
-            </button>
-            <button
-              className="btn ghost"
-              onClick={async () => {
-                const p = await onPickExecutable()
-                if (p) await onRedetect()
-              }}
-            >
-              手动选择 claude.exe
-            </button>
-            <button className="btn subtle" onClick={onRevealLogs}>
-              打开日志目录
-            </button>
-          </div>
-          <div className="note">
-            日志默认不记录你的输入正文、终端全文、环境变量或凭据。ClaudeDesk 不保存任何密钥，
-            也不修改 ~/.claude 下的任何文件。
-          </div>
-        </>
-      )}
-    </Dialog>
-  )
-}
-
 // =========================================================== about / diag
 
 export interface AboutProps extends DialogProps {
@@ -549,12 +372,15 @@ export function Dialog({
   title,
   desc,
   wide,
+  settingsWide,
   onClose,
   children
 }: {
   title: string
   desc?: string
   wide?: boolean
+  /** PLAN_03: the配置与扩展中心 layout (left nav + scrolling page, taller). */
+  settingsWide?: boolean
   onClose: () => void
   children: React.ReactNode
 }): React.JSX.Element {
@@ -568,7 +394,13 @@ export function Dialog({
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={'dialog' + (wide ? ' wide' : '')} role="dialog" aria-modal="true">
+      <div
+        className={
+          'dialog' + (wide ? ' wide' : '') + (settingsWide ? ' settings-wide' : '')
+        }
+        role="dialog"
+        aria-modal="true"
+      >
         <div className="dialog-head">
           <div className="dialog-head-text">
             <div className="dialog-title">{title}</div>
