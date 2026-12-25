@@ -4,13 +4,23 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { IPC, MAX_PTY_BACKLOG } from '../shared/ipc'
-import type { SessionMeta, SessionStatus } from '../shared/types'
+import type { InteractionHint, SessionMeta, SessionStatus } from '../shared/types'
 import { buildCliEnv, resolveCli } from './cli-resolver'
 import { log } from './logger'
+import { interactionHint } from './pty-hints'
+
+/** Rolling sanitized output kept for the interaction hint (PLAN_02). */
+const HINT_TAIL_CHARS = 6000
+/** How long after the last byte of output the PTY stops counting as "busy". */
+const BUSY_IDLE_MS = 1200
+/** Minimum gap between two hint classifications (the idle timer covers the tail). */
+const HINT_THROTTLE_MS = 200
 
 interface LiveSession {
   meta: SessionMeta
   pty: IPty | null
+  /** When the CURRENT pty was spawned (null while no process is alive). */
+  startedAt: string | null
   /** Rolling raw output used to repaint a freshly-mounted terminal. */
   backlog: string
   backlogTrimmed: boolean
@@ -29,6 +39,17 @@ interface LiveSession {
    * config (measured). Null means "use the CLI's own configured endpoint".
    */
   settingsPath: string | null
+  // ---- PLAN_02: interaction hints (read-only, never intercepts the CLI) ----
+  /** Rolling tail of PTY output, used to notice an on-screen prompt. */
+  hintTail: string
+  /** Last hint we pushed, so we only emit on real change. */
+  lastHint: InteractionHint | null
+  /** Timestamp of the last output byte (drives `busy`). */
+  lastOutputAt: number
+  /** Timestamp of the last hint classification (throttle). */
+  lastHintAt: number
+  /** Timer that flips `busy` back to false when output stops. */
+  idleTimer: NodeJS.Timeout | null
 }
 
 type MetaListener = (s: SessionMeta) => void
@@ -86,6 +107,7 @@ export class SessionManager {
       this.sessions.set(meta.id, {
         meta,
         pty: null,
+        startedAt: null,
         backlog: '',
         backlogTrimmed: false,
         attached: false,
@@ -93,7 +115,12 @@ export class SessionManager {
         pending: '',
         injecting: false,
         everStarted: false,
-        settingsPath: null
+        settingsPath: null,
+        hintTail: '',
+        lastHint: null,
+        lastOutputAt: 0,
+        lastHintAt: 0,
+        idleTimer: null
       })
       this.emitMeta({ ...meta })
     }
@@ -115,7 +142,15 @@ export class SessionManager {
     patch: Partial<
       Pick<
         SessionMeta,
-        'title' | 'pinned' | 'archived' | 'cwd' | 'taskTitle' | 'taskDone' | 'providerId' | 'boundModel'
+        | 'title'
+        | 'pinned'
+        | 'archived'
+        | 'cwd'
+        | 'taskTitle'
+        | 'taskDone'
+        | 'providerId'
+        | 'boundModel'
+        | 'hasHistory'
       >
     >
   ): SessionMeta | null {
@@ -128,6 +163,7 @@ export class SessionManager {
     if (patch.taskDone !== undefined) s.meta.taskDone = patch.taskDone
     if (patch.providerId !== undefined) s.meta.providerId = patch.providerId || undefined
     if (patch.boundModel !== undefined) s.meta.boundModel = patch.boundModel || undefined
+    if (patch.hasHistory !== undefined) s.meta.hasHistory = patch.hasHistory
     if (patch.cwd !== undefined && existsSync(patch.cwd)) s.meta.cwd = patch.cwd
     s.meta.lastActiveAt = new Date().toISOString()
     this.emitMeta({ ...s.meta })
@@ -187,12 +223,19 @@ export class SessionManager {
 
     s.pty = pty
     s.everStarted = true
+    s.startedAt = new Date().toISOString()
     s.meta.status = 'starting'
     s.meta.cols = opts.cols
     s.meta.rows = opts.rows
     s.meta.exitCode = null
     s.meta.errorNote = undefined
     s.meta.lastActiveAt = new Date().toISOString()
+    // A fresh process starts with a blank screen: drop any hint from the last run so
+    // a stale "approval waiting" banner cannot outlive the prompt it described.
+    s.hintTail = ''
+    s.lastHint = null
+    s.lastOutputAt = 0
+    s.lastHintAt = 0
     this.emitMeta({ ...s.meta })
     log.event(`session start (resume=${opts.resume})`)
 
@@ -202,6 +245,11 @@ export class SessionManager {
         // Keep only what a screen could plausibly need for a repaint.
         s.pending = s.pending.slice(-512 * 1024)
       }
+      // ---- PLAN_02: keep a sanitized tail so the chat surface can notice a prompt.
+      // This only reads what the CLI already printed; it never writes to the PTY.
+      s.hintTail = (s.hintTail + data).slice(-HINT_TAIL_CHARS)
+      s.lastOutputAt = Date.now()
+      this.armIdleTimer(s)
       if (s.flushTimer) return
       s.flushTimer = setTimeout(() => {
         s.flushTimer = null
@@ -221,6 +269,7 @@ export class SessionManager {
           s.meta.hasHistory = true
           this.emitMeta({ ...s.meta })
         }
+        this.pushHint(s)
       }, 12)
     })
 
@@ -229,6 +278,10 @@ export class SessionManager {
         clearTimeout(s.flushTimer)
         s.flushTimer = null
       }
+      if (s.idleTimer) {
+        clearTimeout(s.idleTimer)
+        s.idleTimer = null
+      }
       if (s.pending) {
         // Same rule as the live path: delivered once, to exactly one consumer.
         if (s.attached) this.sendData(s.meta.id, s.pending)
@@ -236,11 +289,15 @@ export class SessionManager {
         s.pending = ''
       }
       s.pty = null
+      s.startedAt = null
       s.meta.exitCode = exitCode
       s.meta.status = 'exited'
       s.meta.lastActiveAt = new Date().toISOString()
       log.event(`session exit code=${exitCode}`)
       this.emitMeta({ ...s.meta })
+      // Nothing can be waiting for input once the process is gone.
+      s.lastOutputAt = 0
+      this.pushHint(s)
       this.sendExit(s.meta.id, exitCode)
     })
 
@@ -253,6 +310,61 @@ export class SessionManager {
       s.backlog = s.backlog.slice(-MAX_PTY_BACKLOG)
       s.backlogTrimmed = true
     }
+  }
+
+  // ---------------------------------------------- PLAN_02 interaction hints
+
+  /**
+   * Flip `busy` back to false once output has been quiet for `BUSY_IDLE_MS`.
+   * Without this the "working…" indicator would stick after the CLI goes idle.
+   */
+  private armIdleTimer(s: LiveSession): void {
+    if (s.idleTimer) clearTimeout(s.idleTimer)
+    s.idleTimer = setTimeout(() => {
+      s.idleTimer = null
+      this.pushHint(s)
+    }, BUSY_IDLE_MS)
+    if (s.idleTimer.unref) s.idleTimer.unref()
+  }
+
+  private isBusy(s: LiveSession): boolean {
+    return Date.now() - s.lastOutputAt < BUSY_IDLE_MS
+  }
+
+  /** Recompute the hint and push it when it actually changed. */
+  private pushHint(s: LiveSession): void {
+    // Throttle: sanitizing + matching the tail on every 12 ms flush would be wasted
+    // work. The idle timer always fires once output stops, so the final state of a
+    // burst is still classified.
+    const now = Date.now()
+    if (now - s.lastHintAt < HINT_THROTTLE_MS) return
+    s.lastHintAt = now
+    const next = interactionHint(s.meta.id, s.hintTail, this.isBusy(s) && !!s.pty)
+    const prev = s.lastHint
+    const same =
+      prev &&
+      prev.kind === next.kind &&
+      prev.busy === next.busy &&
+      prev.excerpt === next.excerpt &&
+      prev.options.join('|') === next.options.join('|')
+    if (same) return
+    s.lastHint = next
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.webContents.send(IPC.evtInteraction, next)
+    }
+  }
+
+  /** Current hint for a session (the renderer's initial value on switching). */
+  hint(id: string): InteractionHint | null {
+    const s = this.sessions.get(id)
+    if (!s) return null
+    return interactionHint(s.meta.id, s.hintTail, this.isBusy(s) && !!s.pty)
+  }
+
+  /** True while this session's CLI is actively producing output. */
+  busy(id: string): boolean {
+    const s = this.sessions.get(id)
+    return s ? this.isBusy(s) && !!s.pty : false
   }
 
   private sendData(id: string, data: string): void {
@@ -321,8 +433,15 @@ export class SessionManager {
       /* ignore */
     }
     s.pty = null
+    s.startedAt = null
     s.meta.status = 'exited'
     s.meta.lastActiveAt = new Date().toISOString()
+    if (s.idleTimer) {
+      clearTimeout(s.idleTimer)
+      s.idleTimer = null
+    }
+    s.lastOutputAt = 0
+    this.pushHint(s)
     this.emitMeta({ ...s.meta })
     return true
   }
@@ -363,6 +482,27 @@ export class SessionManager {
     return !!this.sessions.get(id)?.everStarted
   }
 
+  /**
+   * When the CURRENT pty of this session was spawned (ISO), or null when none is live.
+   *
+   * PLAN_03's harness panel reports uptime from this, so it must never outlive the
+   * process it describes — hence the reset on exit and on a user-initiated stop.
+   */
+  startedAt(id: string): string | null {
+    return this.sessions.get(id)?.pty ? (this.sessions.get(id)?.startedAt ?? null) : null
+  }
+
+  /**
+   * Whether a renderer terminal currently receives this session's output.
+   *
+   * Read-only bookkeeping for the harness panel: a detached session is still a LIVE
+   * process (that is the whole point of the resume model), so this is reported next to
+   * the pid rather than instead of it.
+   */
+  isAttached(id: string): boolean {
+    return !!this.sessions.get(id)?.attached
+  }
+
   /** Spawn a one-shot diagnostic; never used for product flows. */
   async quickVersion(): Promise<string | null> {
     if (!this.cliExe) return null
@@ -375,6 +515,7 @@ export class SessionManager {
     this.shuttingDown = true
     for (const [id, s] of this.sessions) {
       if (s.flushTimer) clearTimeout(s.flushTimer)
+      if (s.idleTimer) clearTimeout(s.idleTimer)
       if (s.pty) {
         try {
           s.pty.kill()
