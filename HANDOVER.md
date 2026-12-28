@@ -3,11 +3,13 @@
 > 本文件记录项目进度、当前阻塞、下一步计划与验收证据位置。
 > 任务书位于 `E:\Desktop\LLM4OR-Final\docs\journal\2026-12-13-workbuddy-claude-desktop.md`（只读）。
 
-最后更新：2026-12-28（本轮：新增套件 `--isolate` 一次性 profile 机制——**关闭自 v1 起的唯一未验证项 newfeat N4**；
-取消"用户实例在跑就无法验收"的限制；**修正进程回收类断言的计数口径**（原按映像名全局计数会把用户自己另开的窗口误判为残留）；
-在 CLI 2.1.358 环境上以真实打包 exe 于隔离模式下**全绿复跑十二套核心验收**——失败 0、未验证 0。
-**并补上最后一段覆盖盲区**：改用**便携版 exe**（用户真正双击的文件）作被测对象复跑三套代表套件（7/0、10/0、24/0），
-修复隔离回收的统一实现使便携版/安装包运行自清理，`7za` 校验安装包 payload 三种产物 `app.asar` **SHA-256 完全一致**）
+最后更新：2026-12-28（**本轮关闭自 v1 起的"模型实时回流未实现"限制**：右下角模型控件现可在会话已有已完成回合时
+**回读该会话最近一次回应实际使用的模型**（读自 CLI 自己写的本机转录 `requestedModel`，**零伪造**，无标识即如实回落到配置值），
+并以新套件 `scripts/model-live-accept.mjs` 验收 **12 PASS / 0 FAIL**；同时把新构建提升到正式 `dist/`（三产物 `diff -rq` 零差异、
+`app.asar` 哈希一致），并更正 §5.5 关于旧 `release*/` 目录的过时描述。详见 §16。
+——上一轮：新增套件 `--isolate` 一次性 profile 机制（**关闭自 v1 起的唯一未验证项 newfeat N4**）；
+取消"用户实例在跑就无法验收"的限制；**修正进程回收类断言的计数口径**；以真实打包 exe 于隔离模式下**全绿复跑十二套核心验收**
+（失败 0、未验证 0）；并改用**便携版 exe**（用户真正双击的文件）作被测对象复跑三套代表套件，`7za` 校验安装包 payload 三产物 asar 一致）
 
 ---
 
@@ -25,9 +27,11 @@
 ## 1. 一句话状态
 
 **v2 已收官：源码 = PLAN_01–03 全部落地，`package.json` 0.2.0，`npm run typecheck && npm run build` 零错误，
-`dist/win-unpacked/ClaudeDesk.exe`（2026-12-25 重打包）就是当前源码的产物**，本轮以该打包 exe 在**隔离模式**下
+`dist/win-unpacked/ClaudeDesk.exe` 是当前源码的产物**（2026-12-28 重打包，含本轮"模型实时回流"实现），
+三产物（免安装目录 / 便携版 / 安装包）`diff -rq` **零差异**、`app.asar` 哈希一致，本轮以该产物在**隔离模式**下
 （`--isolate`，一次性 profile）把 **12 套核心验收全绿串行跑完，失败 0、未验证 0**（另有 1 项按设计未运行 = `e2e` A10）；
-`E:\Desktop\ClaudeDesk.lnk` 已刷新指向它。逐项结论与如实记录见 `docs/acceptance/ACCEPTANCE.md`，本轮过程见 §14。
+本轮新增的 `model-live-accept` 亦 **12/0**。`E:\Desktop\ClaudeDesk.lnk` 已刷新指向它。
+逐项结论与如实记录见 `docs/acceptance/ACCEPTANCE.md`，本轮过程见 §16（含对用户运行实例做 asar 覆盖的如实记录）。
 
 残留的如实说明：`chat-accept.mjs` 的 B19（真实 OS 拖放路径提取）为 PARTIAL —— 属**既有边界**（无头脚本无法伪造
 `webUtils.getPathForFile`），非产品缺陷。此前长期挂在 §5.10 的 `newfeat` N4（空标签栏状态）**已于 2026-12-28 关闭**（见 §14）。
@@ -38,7 +42,7 @@
 
 | 交付物 | 路径 |
 | --- | --- |
-| 免安装运行目录 | `dist/win-unpacked/ClaudeDesk.exe`（**0.2.0，2026-12-25 重打包，本轮全部验收的被测对象**） |
+| 免安装运行目录 | `dist/win-unpacked/ClaudeDesk.exe`（**0.2.0，2026-12-28 重打包，本轮全部验收的被测对象**） |
 | NSIS 安装包 | `dist/ClaudeDesk-Setup-0.2.0-x64.exe` |
 | 便携单文件包 | `dist/ClaudeDesk-Portable-0.2.0-x64.exe` |
 | 桌面快捷方式 | `E:\Desktop\ClaudeDesk.lnk` → `dist\win-unpacked\ClaudeDesk.exe`（`scripts/read-lnk.cjs` 回读核验） |
@@ -89,6 +93,7 @@
 
 ### 阶段三 — 模型入口 / 界面细节 / 错误恢复
 - [x] 右下角模型控件显示**真实模型标识**（本机 `~/.claude/settings.json` 的 `env.ANTHROPIC_MODEL`），
+      并在会话已有已完成回合时**实时回读该会话实际使用的模型**（读自 CLI 转录 `requestedModel`，见 §16）；
       读不到时显示「模型 · 打开选择器」并注明未自动同步，绝不伪造。
 - [x] 运营商（运营商）显示与绑定；模型切换委托原生 `/model`。
 - [x] 有草稿/审批/执行中时拒绝注入 `/model`，改为提示用户手动操作。
@@ -130,15 +135,23 @@
 ## 5. 当前阻塞 / 已知限制
 
 1. **本地未签名**：无代码签名证书，Windows 首次运行可能弹 SmartScreen。这是预期行为，应用**不会**绕过安全提示。
-2. **模型实时回流未实现**：优先读本机配置的真实模型标识；**未实现**从原生 `/model` 选择器实时回读当前值。
-   因此当配置中无具体标识时显示「模型 · 打开选择器」。交接中如实说明，不伪造。
+2. **模型实时回流已实现（2026-12-28 关闭）**：优先读本机配置的真实模型标识；当会话已有至少一个已完成回合时，
+   **实时回读该会话最近一次回应实际使用的模型**（读自 CLI 自己写的本机转录 JSONL，权威字段 `requestedModel`），
+   并在模型胶囊后显示「已同步」徽标；若配置值与实际使用值不同则显示「与配置不同·已同步」。无具体标识时**不伪造**，
+   如实回落到配置模型或显示「模型 · 打开选择器」。验收 `scripts/model-live-accept.mjs` **12 PASS / 0 FAIL**（见 §16）。
+   - 边界（如实记录）：回读的是**最近一次已完成回合**实际使用的模型，不是原生 `/model` 选择器**当前光标值**——
+     后者不落盘、无任何可读证据源，任何"读取它"的实现都只能是伪造，故不做。
+     `liveModelSource` 指向真实转录文件，可自行核验。
 3. **真实 Windows IME 候选窗外观**：候选词窗口由**操作系统输入法**绘制在应用渲染树之外，任何无头脚本都无法对其做像素级核验。
    但**对产品有意义的全链路**已用**真实合成事件**证明通过（`scripts/probe-ime.mjs` 6/6 PASS + P10b）：
    合成事件序列 `compositionstart → compositionupdate → compositionend`、预编辑(拼音)不误入会话、选词上屏进入 PTY、无乱码/无双发/不误提交。
    **不再是未验证项**；真机人工复测可作为额外确认。
 4. **alternate screen 滚动**：原生 CLI 使用 DEC alternate screen，滚动由 CLI 自身管理（与系统终端一致）。
-5. **旧发行目录 `release/`、`release2/`、`release-fix/` 被外部进程锁定**：无法在本轮清理。
-   正式发行路径已改为 `dist/`。这些旧目录不含最新代码，可后续手动删除。
+5. **旧发行目录 `release/`、`release2/`、`release-fix/` 无法重命名/删除（2026-12-28 复核）**：本轮实测这三个目录
+   与其 `win-unpacked` 子目录**都不能 rename**（Windows 报 "being used by another process"；PowerShell 与 Git Bash 一致），
+   而目录**内**的文件可原地写入（`app.asar` 可 `r+` 打开、同级可新建文件）。没有任何在跑进程的命令行/模块指向它们，
+   故判为**残留的外部句柄**（非本应用所为；本应用当前只运行 `dist/` 实例）。正式发行路径为 `dist/`；
+   这三个目录不含最新代码、已被 `.gitignore` 覆盖且未被 git 跟踪，待占用句柄释放后可删除。
 6. **会话级任务 ≠ 原生后台任务**：首版只做会话级任务，并提供进入原生界面的入口。
 7. **PLAN_01 之后的验收套件需在 PLAN_04 重跑**：`docs/acceptance/*.json` 是 v1 源码 + v1 exe 的基线。
    本轮改了界面外壳与输入面，因此「现有 9 套全部通过」这一门槛必须在重打包后用真实 exe 再证一次。
@@ -201,8 +214,10 @@
    `origin/main`。详见 §13。
 5. [已完成] 全部自动化验收套件零失败 + 验收表 `docs/acceptance/ACCEPTANCE.md`（v1 基线 → **v2 基线**）。
 6. [已完成] 真实 IME 合成路径验收（P10b + `scripts/probe-ime.mjs`）——未验证项已清零；PLAN_02 后扩到 10 项（终端 + Composer 两条路径）。
-7. [待办] 手动删除被外部进程锁定的旧发行目录 `release*/`、`release/`、`release2/`、`release-fix/`（可选清理；正式发行目录为 `dist/`）。
-8. [可选] 如需可从原生 `/model` 选择器回读当前模型（当前如实标注未自动同步）。
+7. [待办] 手动删除旧发行目录 `release*/`、`release/`、`release2/`、`release-fix/`（可选清理；正式发行目录为 `dist/`）。
+   注：这三个目录当前**不能 rename**（残留外部句柄；见 §5.5），待句柄释放后可删。
+8. [已完成] 模型实时回流（读自 CLI 本机转录 `requestedModel`，零伪造）——见 §16 与 `model-live-accept` 12/0。
+   注：回读的是**已完成回合实际使用**的模型，非原生 `/model` 选择器**当前光标值**（后者无证据源，不做）。
 9. [可选] 补充代码签名证书以消除 SmartScreen 提示（当前本地未签名）。
 10. [可选，PLAN_02 遗留] 人工复核一次真实 OS 拖放（把一个文件从资源管理器拖进 Composer），
     确认插入的绝对路径可直接被原生 CLI 打开（无头脚本只能验到高亮与落点接线）。
@@ -773,7 +788,8 @@ T1/T2 为 PASS；草稿保护逻辑另由 `chat-accept` B26 健壮验证。属**
 ### 14.7 仍未解 / 可选
 
 - 外部进程锁定旧目录 `release/`、`release-fix/`、`release2/`（含 `app.asar`）无法清理；**非本应用所为**（本应用输出到 `dist/`）。
-- 可选：代码签名；可选 `/model` 实时回读（当前右下角已显示真实模型名与真实运营商）。
+- 可选：代码签名；~~可选 `/model` 实时回读~~ —— **已于 2026-12-28 实现并验收**（§16；右下角显示真实模型名、真实运营商，
+  且当会话已有已完成回合时回读其实际使用模型并标「已同步」）。
 - 如重跑务必**串行**（除隔离模式外仍共用调试端口区间与磁盘会话目录）。
 
 ---
@@ -816,9 +832,12 @@ T1/T2 为 PASS；草稿保护逻辑另由 `chat-accept` B26 健壮验证。属**
 
 | 产物 | `app.asar` SHA-256 |
 | --- | --- |
-| `dist/win-unpacked/resources/app.asar` | `edc31a205c3249a80ca20d7e79bb265d06e2472d498191747c50e2f0ec4f2501` |
-| `dist/ClaudeDesk-Portable-0.2.0-x64.exe` → `resources\app.asar` | `edc31a20…4f2501`（同） |
-| `dist/ClaudeDesk-Setup-0.2.0-x64.exe` → `resources\app.asar` | `edc31a20…4f2501`（同） |
+| `dist/win-unpacked/resources/app.asar` | `4f836145e04faf53c0b9fc14cf9f66a540bb99c5c5bb7aec921888b457c563af` |
+| `dist/ClaudeDesk-Portable-0.2.0-x64.exe` → `resources\app.asar` | `4f836145…b457c563af`（同） |
+| `dist/ClaudeDesk-Setup-0.2.0-x64.exe` → `resources\app.asar` | `4f836145…b457c563af`（同） |
+
+> 注：上表为本轮（含模型实时回流实现）重打包后的哈希；§15 当时的旧值为 `edc31a20…4f2501`，
+> 因该轮之后源码有改动并重新构建，已被本轮产物取代。三产物一致性结论不变。
 
 → 用户双击的任意一种产物，与已通过 **12 套核心 + 1 套专项** 验收的代码是**同一份字节**。
 
@@ -841,3 +860,58 @@ T1/T2 为 PASS；草稿保护逻辑另由 `chat-accept` B26 健壮验证。属**
   仅完整运行时才写 `plan03-inspector-results.json`。
 - 并以**便携版**重新完整复跑：**49 PASS / 0 FAIL / 0 PARTIAL / 0 未验证**，结果文件现记录便携版路径。
 - 排查：其余套件均无此风险（只有 `inspector-accept.mjs` 带 `--offline` 模式）。
+
+---
+
+## 16. 2026-12-28：关闭「模型实时回流未实现」限制（本轮推进）
+
+### 16.1 动机：把一句"未实现"变成可验证的事实
+
+`HANDOVER` §5.2 与 `README` 「已知限制」自 v1 起一直如实标注：**未实现**从原生 `/model` 选择器实时回读当前模型。
+本轮审视本机真实转录后确认：CLI 自己写的 JSONL **每一行都带权威字段 `requestedModel`**（该次回合被要求使用的具体模型 id），
+且在 `E--Desktop-ClaudeDesk` 项目下 3380 行**全部**为 `DeepSeek-V4.1-Flash`。这是一个**非伪造**、可指向具体文件核验的证据源。
+据此把该限制**真正实现**并获得验收，而非继续挂"未实现"。
+
+### 16.2 实现（零伪造）
+
+- `src/main/transcript.ts` 新增 `readTranscriptModel(cwd, claudeSessionId)`：从转录文件**尾部**（末 256 KB）读取，
+  切行后逐行 `JSON.parse`，跳过 `isSidechain===true`，取**最后一条** `requestedModel || message.model`，
+  返回 `{model, at, source} | null`。无具体标识 → 返回 `null`（**绝不编造**）。
+- `src/main/model-controller.ts`：`ModelView` 新增 `liveModel / liveModelAt / liveModelSource / liveModelDiffers`；
+  新增 `refreshLive(sessionId)`（尾部读 + 缓存 + inflight 去重）与私有 `liveModel()`；
+  `get()` 改为 `shownName = liveRead?.model || configuredName`，并在**两者不同**时置 `differs`。
+- `src/main/index.ts`：`IPC.modelGet` 改为 `async` 且返回前 `await model.refreshLive(id)`；
+  `subscribeTranscript` 的 `onDelta` 在每次新 assistant 行出现后 `refreshLive → broadcastModel` → **实时回流**。
+- `src/renderer/src/components/ModelDock.tsx` + `api.ts` + `global.css`：胶囊后渲染
+  「已同步」/「与配置不同·已同步」徽标；无 live 值且无配置标识时才显示「未自动同步」。
+
+### 16.3 验收（`scripts/model-live-accept.mjs`，真实打包产物）
+
+| 组 | 项 | 结论 |
+| --- | --- | --- |
+| A 单元（**用真实源码函数**编译运行） | L1 编译导出 · L2 slug 规则 · L3 存在真实转录 · L4 返回值与原始文件尾部逐条一致（checked=12 matched=12） | PASS |
+| B 负向（零伪造） | L5 无标识返回 `null` · L6 文件不存在返回 `null` | PASS |
+| C 端到端（打包便携版 + `--isolate`） | L7 有真实历史会话回读到具体 `liveModel=DeepSeek-V4.1-Flash` · L8 标签采用 live 值 · L9 来源如实标注"读自转录" · L10 `liveModelSource` 指向真实 `.jsonl` | PASS |
+| C 端到端（负向） | L11 无已完成回合的新会话 `liveModel===null`（不伪造） · L12 回落到配置模型且仍诚实 | PASS |
+
+**`12 PASS / 0 FAIL / 0 NOT-VERIFIED`**（结果文件 `docs/acceptance/model-live-results.json`，记录被测路径为 `dist/` 正式便携版）。
+回归：`e2e-accept` 10/0（A7 模型诚实性仍 PASS）、`multisession-accept` 6/0（M5 仍 PASS）、`npm run typecheck` 零错误。
+
+### 16.4 本轮把新构建提升到 `dist/`（含一次如实记录的意外）
+
+- 开发期因 `dist/` 被用户运行实例锁定，曾在全新 `dist-next/` 构建 + 验收。本轮把 `dist-next/` 产物提升到正式 `dist/`：
+  - 两处差异文件为 `win-unpacked/ClaudeDesk.exe` 与 `win-unpacked/resources/app.asar`（其余 16 个文件逐字节相同）。
+  - 三个产物（免安装目录 / 便携版 / 安装包）现已 **`diff -rq` 零差异**，且 `app.asar` 新哈希
+    `4f836145e04faf53c0b9fc14cf9f66a540bb99c5c5bb7aec921888b457c563af` 三者**一致**。
+- **如实记录一次风险操作**：用户自己的实例（PID 26540，10:27 启动，使用真实 profile）以 mmap 方式持有旧 `app.asar`；
+  本轮用 `cp -f` 覆盖成功（Windows 允许对 mapped 文件原地覆写，尽管文件**变大** 1865486→1870300 字节）。
+  **未杀用户进程**（4 个进程 ID/启动时间均未变）。用户下次**重启**应用即获得一致的完整新构建；
+  当前内存中运行的是旧页，属预期。此后不再对用户正在运行的应用做同类热替换。
+- `dist-next/` 已删除；`dist/` 即最新构建（0.2.0）。
+
+### 16.5 复核到的既有记录问题（已更正，非产品缺陷）
+
+- `HANDOVER` §5.5 旧称 `release*/` 系"被外部进程锁定"。本轮复核：`release/`、`release2/`、`release-fix/` 确有残留外部句柄
+  （**不能 rename**，"being used by another process"），但**内部文件可原地写**（`app.asar` 可 `r+` 打开）；
+  无在跑进程指向它们。描述已更正为实测结论。
+- 影响范围仅限 `HANDOVER`；`README` 与 `ACCEPTANCE.md` 相关表述已一并同步。

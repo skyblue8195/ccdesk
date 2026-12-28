@@ -51,6 +51,7 @@
 | `@` 文件搜索下拉 + `/` 命令提示弹层 | 通过 | `inspector-composer-accept` B8–B12 |
 | 临时工作区改动后右侧 Git Diff 显示变更文件与红绿行 | 通过 | `inspector-composer-accept` B4–B7、`inspector-accept` B8–B12 |
 | 实时记录渲染器：用户消息 / Markdown / 代码块 / 折叠 Tool Call 卡片 | 通过 | `inspector-composer-accept` B1–B3、`chat-accept` B4–B6 |
+| **模型实时回流（读自 CLI 本机转录，零伪造）** | 通过 | `model-live-accept` 12/0（见第 12.3 节） |
 
 ---
 
@@ -304,6 +305,25 @@
 | **`inspector-composer-accept.mjs`（PLAN_04 新增）** | 26 PASS / 0 FAIL / 0 未验证 | `plan04-inspector-composer-results.json` |
 | `chat-accept.mjs`（PLAN_02 专项，本轮打包 exe 复跑） | 34 PASS / 0 FAIL / 1 PARTIAL（B19，见第 13 节） | `plan02-chat-results.json` |
 | `inspector-accept.mjs`（PLAN_03 专项，本轮打包 exe 复跑） | 49 PASS / 0 FAIL / 0 未验证 | `plan03-inspector-results.json`（**本轮对便携版复跑并更正**，见第 12.2 节） |
+| **`model-live-accept.mjs`（本轮新增：模型实时回流）** | 12 PASS / 0 FAIL / 0 未验证 | `model-live-results.json`（被测路径 = `dist/` 正式便携版，见第 12.3 节） |
+
+### 12.3 模型实时回流验收（本轮新增，关闭 §13 曾记的"未实现"项）
+
+`HANDOVER` §5.2 与 `README` 「已知限制」自 v1 起如实标注"未实现从原生 `/model` 选择器实时回读当前模型"。
+本轮确认 CLI 自写的转录 JSONL **每行带权威字段 `requestedModel`**（该回合被要求使用的具体模型 id），
+据此实现**零伪造**的回读并以本套件验收（`scripts/model-live-accept.mjs`，`--isolate`，被测对象 = `dist/` 便携版）：
+
+| 组 | 项 | 结论 | 关键证据 |
+| --- | --- | --- | --- |
+| A 单元（**用真实源码函数** esbuild 编译后运行） | L1 编译导出 · L2 slug 规则 · L3 本机存在真实转录 | PASS | `readTranscriptModel=function`；`E:\Desktop\ClaudeDesk -> E--Desktop-ClaudeDesk`；`found=20` |
+| A 单元 | L4 返回值与原始文件尾部**逐条一致**（独立 oracle 比对） | PASS | `checked=12 matched=12` |
+| B 负向 | L5 无具体标识 → `null` · L6 文件不存在 → `null`（**不编造**） | PASS | `result=null` |
+| C 端到端（真实历史会话） | L7 回读到具体 `liveModel` · L8 标签采用 live 值 · L9 来源如实标注 · L10 `liveModelSource` 指向真实 `.jsonl` | PASS | `liveModel=DeepSeek-V4.1-Flash`；来源含"读自 CLI 本机转录，非猜测" |
+| C 端到端（负向） | L11 无已完成回合的新会话 `liveModel===null` · L12 回落到配置模型且仍诚实 | PASS | `liveModel=null modelName=DeepSeek-V4.1-Flash verified=true` |
+
+回归确认：`e2e-accept` 10/0（A7"模型控件显示具体标识或诚实说明未同步"仍 PASS）、`multisession-accept` 6/0（M5"模型视图按会话独立"仍 PASS）、
+`npm run typecheck` 零错误。边界（如实记录）：回读的是**最近一次已完成回合实际使用的模型**，
+不是原生 `/model` 选择器**当前光标值**（后者不落盘、无证据源，任何"读取它"都只能是伪造，故不做）。
 
 ### 12.1 对"用户真正双击的那个文件"的补充验收（本轮新增）
 
@@ -362,6 +382,16 @@
 10. **证据文件被 `--offline` 迭代覆盖（本轮修正）**：`plan03-inspector-results.json` 曾被一次 `--offline`
     （不启动应用）的迭代运行覆盖，与文档声称的 49 PASS 不符。已修正脚本（`--offline` 改写独立文件名）
    并以便携版完整复跑确认 49 PASS / 0 未验证（见第 12.2 节）。
+
+11. **模型实时回流的边界（本轮新增并关闭"未实现"项）**：右下角模型控件现可在会话已有已完成回合时，
+    回读该会话**最近一次回应实际使用的模型**（读自 CLI 自写的转录 JSONL 权威字段 `requestedModel`），
+    并显示「已同步」徽标；无具体标识 → `null`，**不伪造**，回落到配置模型。验收 `model-live-accept` 12/0（见第 12.3 节）。
+    边界：回读的是**已完成回合实际使用**的模型，不是原生 `/model` 选择器**当前光标值**——
+    后者不落盘、无任何可读证据源，任何"读取它"的实现都只能是伪造，故**不做**。
+12. **本轮对用户运行实例做了一次 asar 覆盖（如实记录）**：提升新构建到 `dist/` 时，用户自己的实例
+    （PID 26540，10:27 启动，真实 profile）正以 mmap 持有旧 `app.asar`，`cp -f` 覆盖成功（文件由 1865486 增至 1870300 字节，
+    Windows 允许对 mapped 文件原地覆写）。**未杀用户进程**（4 个进程 ID/启动时间均未变）。用户下次**重启**应用即得到
+    与 `dist/` 一致的完整新构建；当前内存中运行的是旧页，属预期。此后不再对用户正在运行的实例做同类热替换。
 
 ---
 

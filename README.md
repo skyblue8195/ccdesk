@@ -78,7 +78,7 @@ npm run build:win      # 打包 NSIS 安装包 + 免安装 portable 包
 - 便携包：`dist/ClaudeDesk-Portable-0.2.0-x64.exe`
 
 > 直接双击 `dist/win-unpacked/ClaudeDesk.exe` 即可运行，不需要开发服务器或终端。
-> 如需指定干净输出目录（规避被外部进程锁定的旧 `release*/`）：
+> 如需指定干净输出目录：
 > `npx electron-builder --win --x64 --config.directories.output=dist`
 
 ---
@@ -105,6 +105,9 @@ node scripts/inspector-composer-accept.mjs "dist/win-unpacked/ClaudeDesk.exe" --
 # 另有 PLAN_02 / PLAN_03 阶段的两套专项套件（同一 exe 上复跑）
 node scripts/chat-accept.mjs              "dist/win-unpacked/ClaudeDesk.exe" --out docs/acceptance --port 9631
 node scripts/inspector-accept.mjs         "dist/win-unpacked/ClaudeDesk.exe" --out docs/acceptance --port 9641
+
+# 本轮新增：模型实时回流验收（读自 CLI 本机转录，零伪造；12 项）
+node scripts/model-live-accept.mjs        "dist/win-unpacked/ClaudeDesk.exe" --out docs/acceptance --port 9644 --isolate
 
 # 开发期可直接跑 out/ 产物：把 exe 换成 node_modules/electron/dist/electron.exe 并加 --app .
 ```
@@ -139,7 +142,11 @@ dist/          已验证的正式发行产物（本地构建，不入库）
 
 见 `HANDOVER.md` 的「已知限制」与「验收表」。要点：
 
-1. 模型控件优先读取 `~/.claude/settings.json` 的真实模型标识；**当前未实现**从原生 `/model` 选择器实时回流，因此当配置中无具体标识时显示"模型 · 打开选择器"。
+1. 模型控件优先读取 `~/.claude/settings.json` 的真实模型标识；当会话已有至少一个已完成回合时，
+   **实时回读该会话最近一次回应实际使用的模型**（读自 CLI 自己写的本机转录 JSONL 字段 `requestedModel`），
+   并显示「已同步」徽标（与配置值不同时显示「与配置不同·已同步」）。**读不到时不伪造**：
+   如实回落到配置模型，仍无具体标识则显示「模型 · 打开选择器」。边界：回读的是**已完成回合实际使用**的模型，
+   不是原生 `/model` 选择器**当前光标值**（后者不落盘、无证据源，任何"读取它"都只能是伪造，故不做）。
 2. 结构化时间线**按记录行**增量刷新（CLI 每写一行记录才产生一个事件），不是逐 token 流式；终端里的逐帧输出仍由原生 PTY 承担。
 3. 分发产物**本地未签名**（无代码签名证书），Windows 首次运行可能出现智能屏幕提示 —— 这是预期行为，应用不会绕过安全提示。
 4. 会话级任务与原生后台任务是两回事；只提供会话级任务，并提供进入原生界面的入口。
