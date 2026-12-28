@@ -303,7 +303,7 @@
 | **`dsh-layout-accept.mjs`（PLAN_04 新增）** | 24 PASS / 0 FAIL / 0 未验证 | `plan04-layout-results.json` |
 | **`inspector-composer-accept.mjs`（PLAN_04 新增）** | 26 PASS / 0 FAIL / 0 未验证 | `plan04-inspector-composer-results.json` |
 | `chat-accept.mjs`（PLAN_02 专项，本轮打包 exe 复跑） | 34 PASS / 0 FAIL / 1 PARTIAL（B19，见第 13 节） | `plan02-chat-results.json` |
-| `inspector-accept.mjs`（PLAN_03 专项，本轮打包 exe 复跑） | 49 PASS / 0 FAIL / 0 未验证 | `plan03-inspector-results.json` |
+| `inspector-accept.mjs`（PLAN_03 专项，本轮打包 exe 复跑） | 49 PASS / 0 FAIL / 0 未验证 | `plan03-inspector-results.json`（**本轮对便携版复跑并更正**，见第 12.2 节） |
 
 ### 12.1 对"用户真正双击的那个文件"的补充验收（本轮新增）
 
@@ -320,6 +320,20 @@
 - 由此产生的外层包装器存活问题（杀掉包装器会留下内层 Electron 进程）已**在共享模块集中修复**：
   `scripts/lib/isolate.mjs` 按本次实例的 profile 标记（`--user-data-dir=<temp>`）回收被测进程，任何套件只要走 `--isolate` 即自动清理，只会命中本次运行、绝不误伤用户自己开的窗口。三套复跑后 `TEMP` 下**零残留 profile、零残留被测进程**。
 - 安装包（NSIS）自身未做 GUI 静默安装（会与用户既有实例/自启动项交互，且 Git Bash 会破坏 NSIS 参数）；改为**非破坏性校验 payload**：`7za` 列出条目确认含 `ClaudeDesk.exe`、`resources\app.asar`、`resources\elevate.exe`、`locales` 等，并比对 `app.asar` 哈希与 `win-unpacked` 一致（见第 8 节）。
+
+### 12.2 证据文件完整性修正（本轮新增）
+
+复核既有结果 JSON 时发现一处**证据真实性问题**（脚本缺陷，非产品缺陷）：
+
+- 磁盘上的 `plan03-inspector-results.json` 记录的是 `exe=…\--offline`、`notVerified=1`、`pass=22`，即一次
+  **`--offline`（只跑离线阶段 A、不启动应用）的迭代运行**，它把**完整实机运行**的结果文件**覆盖**了——
+  从而与本文档第 12 节声称的「49 PASS / 0 未验证」**不一致**。`--offline` 是用于快速迭代的开关，
+  绝不应写出会被引用的**canonical 证据**。
+- 修复：`scripts/inspector-accept.mjs` 在 `--offline` 下改写到 `plan03-inspector-results.offline.json`，
+  仅在**完整运行**时才写 `plan03-inspector-results.json`。
+- 并用**便携版**重新完整复跑：**49 PASS / 0 FAIL / 0 PARTIAL / 0 未验证**，结果文件现记录
+  `exe=…ClaudeDesk-Portable-0.2.0-x64.exe`，与第 12 节所述一致。
+- 排查结论：其余套件均无此风险（仅 `inspector-accept.mjs` 带有 `--offline` 模式）。
 
 ---
 
@@ -345,6 +359,9 @@
 9. **安装包（NSIS）未做 GUI 静默安装**：用户机上已有实例与快捷方式，静默安装会改动系统状态（快捷方式/自启动项），
    故未执行真实安装流程；改为**非破坏性校验**：`7za` 列出条目 + `app.asar` 哈希与 `win-unpacked` 比对（一致）。
    便携版则已作为**被测对象**真实启动并通过三套套件（见第 12.1 节）。
+10. **证据文件被 `--offline` 迭代覆盖（本轮修正）**：`plan03-inspector-results.json` 曾被一次 `--offline`
+    （不启动应用）的迭代运行覆盖，与文档声称的 49 PASS 不符。已修正脚本（`--offline` 改写独立文件名）
+   并以便携版完整复跑确认 49 PASS / 0 未验证（见第 12.2 节）。
 
 ---
 

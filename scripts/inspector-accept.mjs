@@ -1320,7 +1320,15 @@ const summary = {
   },
   results
 }
-writeFileSync(join(outDir, 'plan03-inspector-results.json'), JSON.stringify(summary, null, 2))
+// Evidence integrity: an `--offline` iteration (phase A only, app never launched)
+// must NOT overwrite the canonical result file that ACCEPTANCE.md cites, otherwise
+// the on-disk evidence would show `exe=…--offline  notVerified=1` and silently
+// contradict the documented "49 PASS / 0 未验证" full run. Write it to a clearly
+// marked scratch name instead.
+const resultName = offlineOnly
+  ? 'plan03-inspector-results.offline.json'
+  : 'plan03-inspector-results.json'
+writeFileSync(join(outDir, resultName), JSON.stringify(summary, null, 2))
 writeFileSync(
   join(outDir, 'plan03-app-log.txt'),
   appLog.replace(/sk-[A-Za-z0-9_-]{8,}/g, '[redacted]')
@@ -1335,5 +1343,5 @@ try {
 console.log(
   `\nPLAN03 INSPECTOR ACCEPT: pass=${summary.counts.pass} fail=${summary.counts.fail} partial=${summary.counts.partial} notVerified=${summary.counts.notVerified}`
 )
-console.log('results ->', join(outDir, 'plan03-inspector-results.json'))
+console.log('results ->', join(outDir, resultName))
 process.exit(summary.counts.fail > 0 ? 1 : 0)

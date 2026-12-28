@@ -752,6 +752,8 @@ TodoWrite 状态映射（未知状态标 `unknown`）。
 | `inspector-composer-accept` | 26 PASS / 0 FAIL |
 | `chat-accept` | 34 PASS / 0 FAIL / 1 PARTIAL（B19 既有边界） |
 
+| `inspector-accept` | 49 PASS / 0 FAIL / 0 未验证 | 本轮对**便携版**完整复跑并更正被覆盖的证据（见 §15.7） |
+
 合计 12 套、**失败 0、未验证 0**（另 1 项按设计未运行 + 1 项已知边界 PARTIAL）。
 
 ### 14.5 如实记录：`taskview` T1/T2 在隔离态返回 PARTIAL
@@ -826,3 +828,16 @@ T1/T2 为 PASS；草稿保护逻辑另由 `chat-accept` B26 健壮验证。属**
   指向当前交付的 `dist\win-unpacked\ClaudeDesk.exe`；本轮未触碰。
 - 三种产物均**未签名**（与任务书"不安装证书/不绕过安全提示"一致；签名仍为可选）。
 - 本轮结束：`TEMP` 下**零残留**临时 profile、**零残留**被测进程；`npm run typecheck` 零错误。
+
+### 15.7 证据文件完整性修正（本轮新增）
+
+复核既有结果 JSON 时发现一处**证据真实性问题**（脚本缺陷，非产品缺陷）：
+
+- 磁盘上的 `plan03-inspector-results.json` 记录 `exe=…\--offline`、`counts={pass:22,notVerified:1}`，
+  即一次 **`--offline`（只跑离线阶段 A、不启动应用）的迭代运行**把**完整实机运行**的结果文件**覆盖**了，
+  与 `ACCEPTANCE.md` §12 声称的「49 PASS / 0 未验证」**不一致**。`--offline` 是快速迭代开关，
+  不应写出会被引用的 canonical 证据。
+- 修复：`scripts/inspector-accept.mjs` 在 `--offline` 下改写 `plan03-inspector-results.offline.json`，
+  仅完整运行时才写 `plan03-inspector-results.json`。
+- 并以**便携版**重新完整复跑：**49 PASS / 0 FAIL / 0 PARTIAL / 0 未验证**，结果文件现记录便携版路径。
+- 排查：其余套件均无此风险（只有 `inspector-accept.mjs` 带 `--offline` 模式）。
