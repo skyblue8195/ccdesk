@@ -20,6 +20,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 
 const made = []
 let shared = null
@@ -59,7 +60,46 @@ export function isoUserDataDir(argv = process.argv) {
   return hit ? hit.slice('--user-data-dir='.length) : null
 }
 
+/**
+ * Reap ONLY the processes belonging to this suite's throwaway profile.
+ *
+ * Why this is needed for the portable / NSIS artefacts: `ClaudeDesk-Portable-*.exe`
+ * is an outermost wrapper that unpacks and re-execs the real app, so the handle we
+ * spawned is NOT the process tree we care about — `child.kill()` therefore leaves
+ * the inner Electron processes running. The `--user-data-dir=<temp>` marker lets us
+ * stop exactly our own instance and provably never the user's separate one (that one
+ * carries the real Roaming profile in its command line).
+ *
+ * Safe by construction: when `--isolate` is off this is a no-op, so non-isolated
+ * runs keep their previous behaviour.
+ */
+export function reapIsolated(marker = isoUserDataDir()) {
+  if (!marker) return 0
+  const ps =
+    `$hit = Get-CimInstance Win32_Process -Filter "Name='ClaudeDesk.exe'" | ` +
+    `Where-Object { $_.CommandLine -like '*${marker}*' }; ` +
+    `if ($hit) { $hit | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }; ` +
+    `($hit | Measure-Object).Count`
+  try {
+    const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 20000
+    })
+    return Number(out.trim()) || 0
+  } catch {
+    return 0
+  }
+}
+
 process.on('exit', () => {
+  // Reap first: the portable/setup artefacts leave inner Electron processes alive
+  // behind their wrapper, and those lock the temp profile directory.
+  try {
+    reapIsolated()
+  } catch {
+    /* best effort */
+  }
   for (const d of made) {
     try {
       rmSync(d, { recursive: true, force: true, maxRetries: 2 })
