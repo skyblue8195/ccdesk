@@ -201,6 +201,7 @@
 | v2 对话时间线截图 | 通过 | `docs/acceptance/plan04-ic-01-timeline.png` |
 | v2 右侧 Git Diff 截图 | 通过 | `docs/acceptance/plan04-ic-02-git-diff.png` |
 | 重启恢复截图 | 通过 | `docs/acceptance/plan04-layout-02-restarted.png`（深色 + 检查器展开 + 320/420 宽度，2026-12-25 取） |
+| **实机活会话截图 + 真实模型控件截图（本轮隔离复跑重取）** | 通过 | `docs/screenshots/02-session.png`（原生 Claude Code 会话在中央舞台）、`docs/screenshots/04-model-dock.png`（右下角显示真实模型名 `DeepSeek-V4.1-Flash`，2026-12-28 12:18–12:19 取） |
 | 多行粘贴 / 长输出 / resize 截图（本轮打包 exe 复跑并重新取图） | 通过 | `docs/acceptance/parity-07-multiline-paste.png`、`parity-08-longoutput.png`、`parity-09-resized.png`（均 2026-12-25 16:14 取） |
 | 原生命令菜单 / 模型选择 / `/status` / `/resume` / `/help` / CJK 截图 | 通过（沿用 v1 轮证据） | `docs/acceptance/parity-01..06*.png`（2026-12-13 取；本轮复跑时这些截图因窗口被遮挡被跳过，判据 P1–P8 本身仍是本轮打包 exe 得出的） |
 | 截图只展示测试数据 | 通过 | 本轮 v2 截图全部取自 `.acceptance-cwd*` 临时工作区上的测试会话（无用户真实会话画面） |
@@ -209,8 +210,10 @@
 | 发行包不含凭据或用户历史 | 通过 | 打包只含桌面外壳（`asar` 内只有 `out/` 与 `package.json`）；不捆绑 `~/.claude`、账号或 CLI 本体 |
 
 > 截图说明（如实记录）：打包 exe 运行时窗口常被系统遮挡，`Page.captureScreenshot` 会超时。
-> 按既有规则，超时只做**记录并跳过**（`[WARN] screenshot ... not captured within 20000ms`），不写占位图、不中止套件；
-> 因此个别轮次的截图缺失属**环境限制**，所有截图都是**证据**而非判据。
+> 按既有规则，超时只做**记录并跳过**（`[WARN] screenshot ... not captured`），不写占位图、不中止套件；
+> 因此个别轮次的截图缺失属**环境限制**，所有截图都是**证据**而非判据。`capture-live.mjs` 本轮也已补上
+> 同一超时保护（原先会因遮挡**无限挂起**，已修复为超时跳过）。隔离模式下被测窗口无 OS 焦点，遮挡更明显，
+> 故本轮只重取到 `02-session` 与 `04-model-dock` 两张关键图。
 
 ---
 

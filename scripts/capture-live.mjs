@@ -22,6 +22,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isoArgs } from './lib/isolate.mjs'
 
 const exePath = resolve(process.argv[2] || 'release-build/win-unpacked/ClaudeDesk.exe')
 const outDir = resolve(process.argv[3] || 'docs/screenshots')
@@ -40,7 +41,7 @@ mkdirSync(cwdForSession, { recursive: true })
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 
-const child = spawn(exePath, [`--remote-debugging-port=${port}`, '--remote-allow-origins=*'], {
+const child = spawn(exePath, [`--remote-debugging-port=${port}`, '--remote-allow-origins=*', ...isoArgs()], {
   env,
   stdio: ['ignore', 'pipe', 'pipe']
 })
@@ -109,11 +110,34 @@ async function evalAsync(expr) {
   return r.result.value
 }
 
-async function shot(name) {
-  const { data } = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-  const file = join(outDir, `${name}.png`)
-  writeFileSync(file, Buffer.from(data, 'base64'))
-  console.log('saved', file)
+/**
+ * Capture a screenshot with a hard timeout.
+ *
+ * `Page.captureScreenshot` can sit forever when the compositor stops producing
+ * frames (window occluded / hidden behind another window) — the acceptance
+ * suites already guard against this; this capture script needs the same guard so
+ * a wedged frame can never hang the whole run. On timeout we record and skip the
+ * shot instead of writing a placeholder image.
+ */
+async function shot(name, timeoutMs = 12000) {
+  try {
+    // Ask the renderer to raise its own window first: the packaged window often
+    // starts occluded behind the terminal, which makes the compositor stop
+    // producing frames and wedges captureScreenshot.
+    await client.send('Page.bringToFront').catch(() => {})
+    await sleep(400)
+    const { data } = await Promise.race([
+      client.send('Page.captureScreenshot', { format: 'png', fromSurface: true }),
+      sleep(timeoutMs).then(() => {
+        throw new Error('captureScreenshot timed out (window occluded)')
+      })
+    ])
+    const file = join(outDir, `${name}.png`)
+    writeFileSync(file, Buffer.from(data, 'base64'))
+    console.log('saved', file)
+  } catch (e) {
+    console.log(`[WARN] screenshot ${name}.png not captured — ${e.message}`)
+  }
 }
 
 // Land on a settled idle state first.
@@ -165,13 +189,18 @@ try {
         height: box.h + pad * 2,
         scale: 2
       }
-      const { data } = await client.send('Page.captureScreenshot', {
-        format: 'png',
-        fromSurface: true,
-        clip
-      })
-      writeFileSync(join(outDir, '04-model-dock.png'), Buffer.from(data, 'base64'))
-      console.log('saved', join(outDir, '04-model-dock.png'))
+      try {
+        const { data } = await Promise.race([
+          client.send('Page.captureScreenshot', { format: 'png', fromSurface: true, clip }),
+          sleep(12000).then(() => {
+            throw new Error('captureScreenshot timed out (window occluded)')
+          })
+        ])
+        writeFileSync(join(outDir, '04-model-dock.png'), Buffer.from(data, 'base64'))
+        console.log('saved', join(outDir, '04-model-dock.png'))
+      } catch (e) {
+        console.log(`[WARN] screenshot 04-model-dock.png not captured — ${e.message}`)
+      }
     }
 
     const modelView = await evalAsync(
