@@ -13,7 +13,6 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-
 const exePath = process.argv[2] || 'dist/win-unpacked/ClaudeDesk.exe'
 const portArg = process.argv.indexOf('--port')
 const port = portArg >= 0 ? Number(process.argv[portArg + 1]) : 9721
@@ -89,7 +88,34 @@ if (page) {
 }
 
 // Stop the probe instance only (never the user's own instance).
+//
+// IMPORTANT: for the *portable / NSIS* artefacts the process we spawned is an
+// outer wrapper that re-execs the real app; killing the child handle can leave
+// the inner Electron processes alive. So we reap by ISOLATED PROFILE MARKER
+// (`--user-data-dir=<temp>`), which can only ever match this probe run — never
+// the user's own instance (that one is on the real Roaming profile).
+import { execFileSync } from 'node:child_process'
+function reapByProfile(marker) {
+  if (!marker) return
+  try {
+    execFileSync(
+      'powershell',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `Get-CimInstance Win32_Process -Filter "Name='ClaudeDesk.exe'" | Where-Object { $_.CommandLine -like '*${marker}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
+      ],
+      { stdio: 'ignore', windowsHide: true, timeout: 20000 }
+    )
+  } catch {
+    /* best effort */
+  }
+}
 try { child.kill() } catch {}
+reapByProfile(ud)
+await sleep(2500)
+reapByProfile(ud)
 await sleep(1500)
 
 result.exitCode = exited
