@@ -38,6 +38,12 @@ export interface ModelView {
   providerId: string | null
   providerBound: boolean
   providerBaseUrl: string | null
+  /** Model the session's newest turn ACTUALLY used, read from the CLI transcript. */
+  liveModel: string | null
+  liveModelAt: string | null
+  liveModelSource: string | null
+  /** True when the live value disagrees with the configured one. */
+  liveModelDiffers: boolean
 }
 
 export interface TranscriptResult {

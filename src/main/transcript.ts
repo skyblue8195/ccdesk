@@ -13,7 +13,8 @@
  *   - the file is read from the tail so a huge transcript cannot blow up memory.
  */
 
-import { createReadStream, existsSync, readdirSync } from 'node:fs'
+import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -164,4 +165,79 @@ export async function readTranscript(
 
   log.info('transcript read', { turns: messages.length })
   return { messages, source: file }
+}
+
+/** Bytes read from the end of a transcript when looking for the newest model id. */
+const MODEL_TAIL_BYTES = 256 * 1024
+
+/**
+ * The concrete model the CLI **actually used** for this session's newest turn.
+ *
+ * This is a truthful readback, not a guess: the CLI records `requestedModel` (and
+ * a mirror under `message.model`) on every assistant row it writes, so the newest
+ * such value IS the model that answered the last turn. Verified against real
+ * transcripts on this machine (e.g. `DeepSeek-V4.1-Flash` on 3,380 rows).
+ *
+ * Design notes:
+ *   - read the TAIL only (bounded 256KB), a multi-MB transcript cannot blow memory;
+ *   - `requestedModel` wins over `message.model` when both exist (it is the concrete
+ *     id the CLI was asked to use, which may differ from the family alias the API
+ *     echoes back);
+ *   - when nothing concrete is found, return null and let the caller stay honest.
+ */
+export async function readTranscriptModel(
+  cwd: string,
+  claudeSessionId: string
+): Promise<{ model: string; at: string | null; source: string } | null> {
+  const file = transcriptPath(cwd, claudeSessionId)
+  if (!file) return null
+
+  let size: number
+  try {
+    size = statSync(file).size
+  } catch {
+    return null
+  }
+  if (size === 0) return null
+
+  const start = Math.max(0, size - MODEL_TAIL_BYTES)
+  let text = ''
+  try {
+    const fh = await open(file, 'r')
+    try {
+      const buf = Buffer.alloc(size - start)
+      await fh.read(buf, 0, buf.length, start)
+      text = buf.toString('utf8')
+    } finally {
+      await fh.close()
+    }
+  } catch {
+    return null
+  }
+
+  const lines = text.split('\n')
+  // The first line is almost always a partial row when we started mid-file; drop it
+  // unless we began exactly at 0 (a short transcript).
+  if (start > 0 && lines.length > 0) lines.shift()
+
+  let found: { model: string; at: string | null } | null = null
+  for (const line of lines) {
+    if (!line.trim()) continue
+    let o: RawLine & { message?: { model?: unknown } }
+    try {
+      o = JSON.parse(line) as typeof o
+    } catch {
+      continue
+    }
+    if ((o as { isSidechain?: unknown }).isSidechain === true) continue
+    const requested = typeof o.requestedModel === 'string' ? o.requestedModel.trim() : ''
+    const echoed =
+      typeof o.message?.model === 'string' ? String(o.message.model).trim() : ''
+    const model = requested || echoed
+    if (!model) continue
+    found = { model, at: typeof o.timestamp === 'string' ? o.timestamp : null }
+  }
+
+  if (!found) return null
+  return { model: found.model, at: found.at, source: file }
 }

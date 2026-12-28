@@ -18,6 +18,11 @@
  * and PLAN_02 needs the bottom of the stage free for its Composer. Class names are
  * unchanged (`.model-dock`, `.provider-btn`, `.model-btn`, `.model-label`) because
  * the acceptance suites address them.
+ *
+ * The label now prefers the model the session's newest turn ACTUALLY used, read
+ * live from the CLI's own transcript (`liveModel`). When that value is present the
+ * dock says "已同步" and, if it differs from the configured model, flags the
+ * difference — the honest signal that a native /model switch took effect.
  */
 
 import type { ModelView } from '../api'
@@ -43,12 +48,20 @@ export default function ModelDock({
   const hasReal = !!view?.modelName
   const label = hasReal ? displayModelName(view!.modelName!) : '模型 · 打开选择器'
   const provider = view?.providerName || null
+  // A live value read from the CLI's own transcript is the strongest evidence we
+  // hold; it means the control is genuinely in sync, not merely configured.
+  const synced = !!view?.liveModel
+  const drifted = !!view?.liveModelDiffers
 
   const providerTitle = view?.providerBound
     ? `本会话已绑定运营商：${provider}\n端点：${view?.providerBaseUrl || '—'}\n点击可更换运营商或模型`
     : provider
       ? `运营商：${provider}（跟随本机全局端点）\n点击可从 dsh 运营商中选择一个绑定到本会话`
-      : '未能识别运营商。点击可从本机 dsh 配置中选择一个运营商绑定到本会话。'
+      : '未能识别运营商。点击可从本机 dsh 运营商中选择一个绑定到本会话。'
+
+  const modelTitle =
+    view?.sourceNote ||
+    '打开原生 /model 选择器'
 
   return (
     <div className="model-dock">
@@ -64,13 +77,19 @@ export default function ModelDock({
 
       <button
         className={'model-btn' + (hasReal ? '' : ' fallback')}
-        title={view?.sourceNote || '打开原生 /model 选择器'}
+        title={modelTitle}
         onClick={onOpen}
         disabled={loading}
       >
         {loading && <span className="spin" />}
         <span className="model-label">{label}</span>
-        {!hasReal && <span className="model-unverified">未自动同步</span>}
+        {synced ? (
+          <span className={'model-synced' + (drifted ? ' drift' : '')}>
+            {drifted ? '与配置不同·已同步' : '已同步'}
+          </span>
+        ) : (
+          !hasReal && <span className="model-unverified">未自动同步</span>
+        )}
         <span className="caret">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
             <path d="m6 9 6 6 6-6" />

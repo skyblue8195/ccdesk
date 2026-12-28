@@ -125,7 +125,12 @@ async function subscribeTranscript(id: string): Promise<IpcResult<TranscriptSnap
     cwd: meta.cwd,
     claudeSessionId: meta.claudeSessionId,
     cb: {
-      onDelta: (d) => sendToWindow(IPC.evtTranscript, d),
+      onDelta: (d) => {
+        sendToWindow(IPC.evtTranscript, d)
+        // A fresh assistant row is the moment the model can change. Re-read the
+        // newest concrete id in the background and push it to the dock if it moved.
+        void model.refreshLive(id).then(() => broadcastModel(id))
+      },
       onAdopt: () => {
         // A file was found that proves it holds this session's rows: that is real
         // native history, so a future launch resumes instead of starting over.
@@ -400,7 +405,7 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.historyImport, () => ok(true))
 
-  ipcMain.handle(IPC.modelGet, (_e, req: unknown) => {
+  ipcMain.handle(IPC.modelGet, async (_e, req: unknown) => {
     const r = (req || {}) as { id?: unknown }
     const id = String(r.id || currentSessionId() || '')
     if (!id) {
@@ -414,10 +419,18 @@ function registerIpc(): void {
         providerName: null,
         providerId: null,
         providerBound: false,
-        providerBaseUrl: null
+        providerBaseUrl: null,
+        liveModel: null,
+        liveModelAt: null,
+        liveModelSource: null,
+        liveModelDiffers: false
       }
       return ok(view)
     }
+    // Read the newest concrete model from the CLI's own transcript before answering,
+    // so the control reflects the model the session ACTUALLY used (including after a
+    // native /model switch). Bounded, cached, never fabricated.
+    await model.refreshLive(id)
     return ok(model.get(id))
   })
 

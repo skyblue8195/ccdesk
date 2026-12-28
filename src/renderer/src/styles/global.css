@@ -1235,6 +1235,16 @@ button {
   color: var(--warn);
   flex: 0 0 auto;
 }
+/* Shown when the value was read LIVE from the CLI's own transcript. */
+.model-synced {
+  font-size: 10px;
+  color: var(--ok);
+  flex: 0 0 auto;
+}
+/* The live value disagrees with the configured model (a native /model switch). */
+.model-synced.drift {
+  color: var(--accent, var(--ok));
+}
 
 /* operator (运营商) pill that sits next to the model control */
 .provider-btn {

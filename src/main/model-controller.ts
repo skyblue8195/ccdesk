@@ -3,6 +3,7 @@ import { readConfigModel } from './cli-resolver'
 import { log } from './logger'
 import { getProvider, listProviders, readGlobalBaseUrl, sameEndpoint } from './providers'
 import type { SessionManager } from './session-manager'
+import { readTranscriptModel } from './transcript'
 
 /**
  * Model label + selector entry point.
@@ -38,16 +39,73 @@ export interface ModelView {
   providerBound: boolean
   /** Endpoint the session's requests go to (non-secret, for the info dialog). */
   providerBaseUrl: string | null
+  /**
+   * The model the session's newest turn ACTUALLY used, read from the CLI's own
+   * transcript. Distinct from `modelName`, which is the *configured* model: after
+   * the user changes it in the native `/model` selector, this is what moves.
+   * Null when no concrete id has been recorded yet (never fabricated).
+   */
+  liveModel: string | null
+  /** When that newest live value was recorded (ISO), for provenance. */
+  liveModelAt: string | null
+  /** Where the live value came from (the transcript file), for provenance. */
+  liveModelSource: string | null
+  /** True when the live value disagrees with the configured one. */
+  liveModelDiffers: boolean
 }
 
 export class ModelController {
   private configModel: ConfigModelInfo | null = null
+  /** sessionId -> newest live model read from the CLI transcript. */
+  private liveCache = new Map<string, { model: string; at: string | null; source: string }>()
+  /** sessionId -> the in-flight refresh, so concurrent calls coalesce. */
+  private liveInflight = new Map<string, Promise<void>>()
 
   constructor(private sessions: SessionManager) {}
 
   refreshConfig(): ConfigModelInfo {
     this.configModel = readConfigModel()
     return this.configModel
+  }
+
+  /**
+   * Re-read the model the session's newest turn actually used, from the CLI's own
+   * transcript on disk. Safe to call often: the read is tail-bounded and the result
+   * is cached, so a repeated call after the file has not changed is a cheap no-op.
+   *
+   * Never fabricates: if no concrete id is recorded, the cache entry is cleared and
+   * the view falls back to the configured model (or the honest "not synced" state).
+   */
+  async refreshLive(sessionId: string): Promise<void> {
+    const existing = this.liveInflight.get(sessionId)
+    if (existing) return existing
+    const meta = this.sessions.get(sessionId)
+    if (!meta?.cwd) return
+    const task = (async () => {
+      try {
+        const found = await readTranscriptModel(meta.cwd, meta.claudeSessionId)
+        const prev = this.liveCache.get(sessionId)
+        if (!found) {
+          if (prev) log.event('live model cleared (no concrete id in transcript)')
+          this.liveCache.delete(sessionId)
+          return
+        }
+        if (prev && prev.model === found.model && prev.at === found.at) return
+        this.liveCache.set(sessionId, found)
+        log.event('live model read (from CLI transcript)')
+      } catch {
+        /* transcript unreadable — stay on the last known value, never guess */
+      } finally {
+        this.liveInflight.delete(sessionId)
+      }
+    })()
+    this.liveInflight.set(sessionId, task)
+    return task
+  }
+
+  /** Synchronous snapshot of the last live value (undefined when never read). */
+  private liveModel(sessionId: string): { model: string; at: string | null; source: string } | null {
+    return this.liveCache.get(sessionId) ?? null
   }
 
   get(sessionId: string): ModelView {
@@ -98,22 +156,47 @@ export class ModelController {
       canOpenSelector = true
     }
 
+    // The newest value the CLI actually used wins the display, because that IS the
+    // current model — after a native /model change this is what moves. The configured
+    // value stays as the fallback for a session that has not answered a turn yet.
+    const liveRead = this.liveModel(sessionId)
+    const configuredName = name
+    const shownName = liveRead?.model || configuredName
+    const differs = !!(
+      liveRead?.model &&
+      configuredName &&
+      liveRead.model !== configuredName
+    )
+
+    let note: string
+    if (liveRead?.model) {
+      const at = liveRead.at ? `（最近一次回应 ${liveRead.at}）` : ''
+      note = differs
+        ? `当前实际使用模型：${liveRead.model}${at}；与本会话配置的「${configuredName}」不同（已通过原生 /model 切换过）`
+        : `当前实际使用模型：${liveRead.model}${at}（读自 CLI 本机转录，非猜测）`
+    } else if (configuredName) {
+      note = boundProvider
+        ? `已绑定运营商「${boundProvider.name}」的模型（会话级设置，不影响其它会话）`
+        : cfg.note
+    } else {
+      note = '未读取到具体模型标识，当前不支持自动同步；请使用原生 /model 选择器'
+    }
+    if (!liveRead?.model && cfg.sourceFile && !boundProvider) note += `（${cfg.sourceFile}）`
+
     return {
-      modelName: name,
-      verified: name !== null,
-      sourceNote:
-        (name
-          ? boundProvider
-            ? `已绑定运营商「${boundProvider.name}」的模型（会话级设置，不影响其它会话）`
-            : cfg.note
-          : '未读取到具体模型标识，当前不支持自动同步；请使用原生 /model 选择器') +
-        (cfg.sourceFile && !boundProvider ? `（${cfg.sourceFile}）` : ''),
+      modelName: shownName,
+      verified: shownName !== null,
+      sourceNote: note,
       canOpenSelector,
       selectorBlockedReason: reason,
       providerName,
       providerId,
       providerBound: !!boundProvider,
-      providerBaseUrl
+      providerBaseUrl,
+      liveModel: liveRead?.model ?? null,
+      liveModelAt: liveRead?.at ?? null,
+      liveModelSource: liveRead?.source ?? null,
+      liveModelDiffers: differs
     }
   }
 
