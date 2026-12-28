@@ -20,6 +20,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isoArgs } from './lib/isolate.mjs'
 
 const exePath = resolve(process.argv[2] || 'release/ClaudeDesk-win-x64/ClaudeDesk.exe')
 const outIdx = process.argv.indexOf('--out')
@@ -50,7 +51,7 @@ mkdirSync(cwdForSession, { recursive: true })
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 
-const child = spawn(exePath, [...(appDir ? [appDir] : []), `--remote-debugging-port=${port}`, '--remote-allow-origins=*'], {
+const child = spawn(exePath, [...(appDir ? [appDir] : []), `--remote-debugging-port=${port}`, '--remote-allow-origins=*', ...isoArgs()], {
   env,
   stdio: ['ignore', 'pipe', 'pipe']
 })

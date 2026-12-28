@@ -17,6 +17,7 @@ import { spawn, execSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isoArgs, isoUserDataDir } from './lib/isolate.mjs'
 
 const exePath = resolve(process.argv[2] || 'release/ClaudeDesk-win-x64/ClaudeDesk.exe')
 const portIdx = process.argv.indexOf('--port')
@@ -46,16 +47,30 @@ function record(id, item, status, evidence) {
   console.log(`[${status}] ${item} — ${String(evidence).slice(0, 200)}`)
 }
 
-/** Count processes by image name using tasklist (Windows). */
-function countProc(name) {
+/**
+ * PIDs whose command line proves they belong to THIS suite's app instance.
+ *
+ * Counting `ClaudeDesk.exe` purely by image name would also count the user's
+ * own separately-running ClaudeDesk window (different userData dir) and report
+ * it as a "leftover". Under `--isolate` we scope the count to the throwaway
+ * profile marker; without it we fall back to the previous image-name count.
+ */
+function appPids() {
+  const marker = isoUserDataDir()
   try {
-    const out = execSync(`tasklist /FI "IMAGENAME eq ${name}" /NH /FO CSV`, { encoding: 'utf8' })
-    return out
-      .split(/\r?\n/)
-      .filter((l) => l.toLowerCase().includes(name.toLowerCase()))
-      .length
+    const lines = (marker
+      ? execSync(
+          `powershell -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process -Filter \\"Name='ClaudeDesk.exe'\\" | Where-Object { $_.CommandLine -like '*${marker}*' } | Select-Object -ExpandProperty ProcessId"`,
+          { encoding: 'utf8', timeout: 15000 }
+        )
+      : execSync(
+          `powershell -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process -Filter \\"Name='ClaudeDesk.exe'\\" | Select-Object -ExpandProperty ProcessId"`,
+          { encoding: 'utf8', timeout: 15000 }
+        )
+    ).split(/\r?\n/)
+    return lines.map((s) => s.trim()).filter((s) => /^\d+$/.test(s)).map(Number)
   } catch {
-    return 0
+    return []
   }
 }
 
@@ -89,7 +104,7 @@ const unrelatedAliveBefore = (() => {
 })()
 
 // --- launch #1 ------------------------------------------------------------
-const child1 = spawn(exePath, [...(appDir ? [appDir] : []), `--remote-debugging-port=${port}`, '--remote-allow-origins=*'], {
+const child1 = spawn(exePath, [...(appDir ? [appDir] : []), `--remote-debugging-port=${port}`, '--remote-allow-origins=*', ...isoArgs()], {
   env,
   stdio: ['ignore', 'pipe', 'pipe']
 })
@@ -169,8 +184,8 @@ try {
 }
 
 // --- R1: second launch is absorbed by the single-instance lock -------------
-const exeBefore = countProc('ClaudeDesk.exe')
-const child2 = spawn(exePath, [...(appDir ? [appDir] : []), `--remote-debugging-port=${port + 1}`, '--remote-allow-origins=*'], {
+const exeBefore = appPids().length
+const child2 = spawn(exePath, [...(appDir ? [appDir] : []), `--remote-debugging-port=${port + 1}`, '--remote-allow-origins=*', ...isoArgs()], {
   env,
   stdio: ['ignore', 'pipe', 'pipe']
 })
@@ -181,7 +196,7 @@ child2.on('exit', (code) => {
   secondExitCode = code
 })
 await sleep(6000)
-const exeAfter = countProc('ClaudeDesk.exe')
+const exeAfter = appPids().length
 // A second instance must NOT stand up its own window set: the count must not grow
 // into a second full app. Allow the transient child that is exiting.
 const grew = exeAfter > exeBefore + 1
@@ -214,22 +229,8 @@ try {
 writeFileSync(join(outDir, 'relaunch-results.json'), JSON.stringify({ results, partial: true }, null, 2))
 
 // --- R3: quit and verify reclamation -------------------------------------
-const pidsBefore = { exe: countProc('ClaudeDesk.exe') }
-const roots = (() => {
-  try {
-    const out = execSync(`powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name='ClaudeDesk.exe'\\" | Select-Object -ExpandProperty ProcessId"`, {
-      encoding: 'utf8',
-      timeout: 15000
-    })
-    return out
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter((s) => /^\d+$/.test(s))
-      .map(Number)
-  } catch {
-    return []
-  }
-})()
+const pidsBefore = { exe: appPids().length }
+const roots = appPids()
 let descendants = []
 for (const r of roots) descendants.push(...childPids(r))
 
@@ -237,7 +238,7 @@ for (const r of roots) descendants.push(...childPids(r))
 await ev(`window.close(); true`).catch(() => {})
 await sleep(4000)
 // If still alive, SIGTERM the top-level process as a fallback.
-if (countProc('ClaudeDesk.exe') > 0) {
+if (appPids().length > 0) {
   try {
     child1.kill()
   } catch {
@@ -246,7 +247,7 @@ if (countProc('ClaudeDesk.exe') > 0) {
   await sleep(4000)
 }
 
-const exeLeft = countProc('ClaudeDesk.exe')
+const exeLeft = appPids().length
 const childPtysLeft = descendants.filter((pid) => {
   try {
     process.kill(pid, 0)

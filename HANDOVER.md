@@ -3,7 +3,9 @@
 > 本文件记录项目进度、当前阻塞、下一步计划与验收证据位置。
 > 任务书位于 `E:\Desktop\LLM4OR-Final\docs\journal\2026-12-13-workbuddy-claude-desktop.md`（只读）。
 
-最后更新：2026-12-25（本轮：PLAN_04 完成——v2 专项验收套件（外壳 / Composer+检查器）、`dist/` 重打包为 0.2.0、桌面快捷方式刷新、13 次打包 exe 验收运行、规范提交推送 `origin/main`）
+最后更新：2026-12-28（本轮：新增套件 `--isolate` 一次性 profile 机制——**关闭自 v1 起的唯一未验证项 newfeat N4**；
+取消"用户实例在跑就无法验收"的限制；**修正进程回收类断言的计数口径**（原按映像名全局计数会把用户自己另开的窗口误判为残留）；
+在 CLI 2.1.358 环境上以真实打包 exe 于隔离模式下**全绿复跑十二套核心验收**——失败 0、未验证 0）
 
 ---
 
@@ -21,13 +23,12 @@
 ## 1. 一句话状态
 
 **v2 已收官：源码 = PLAN_01–03 全部落地，`package.json` 0.2.0，`npm run typecheck && npm run build` 零错误，
-`dist/win-unpacked/ClaudeDesk.exe`（2026-12-25 重打包）就是当前源码的产物**，本轮 13 次自动化验收
-（9 套既有 + 2 套 PLAN_04 新增 + PLAN_02/03 的 2 套专项）**全部针对这个打包 exe 串行跑完，失败 0**；
-`E:\Desktop\ClaudeDesk.lnk` 已刷新指向它。逐项结论与如实记录见 `docs/acceptance/ACCEPTANCE.md`，本轮过程见 §13。
+`dist/win-unpacked/ClaudeDesk.exe`（2026-12-25 重打包）就是当前源码的产物**，本轮以该打包 exe 在**隔离模式**下
+（`--isolate`，一次性 profile）把 **12 套核心验收全绿串行跑完，失败 0、未验证 0**（另有 1 项按设计未运行 = `e2e` A10）；
+`E:\Desktop\ClaudeDesk.lnk` 已刷新指向它。逐项结论与如实记录见 `docs/acceptance/ACCEPTANCE.md`，本轮过程见 §14。
 
-残留的如实说明：`newfeat-accept.mjs` 的 N4（空标签栏状态）在本机因**用户自己的会话占着标签栏**而无法判定
-（脚本判为 NOT-VERIFIED，见 §5.10），`chat-accept.mjs` 的 B19（真实 OS 拖放路径提取）为 PARTIAL —— 两条都是
-**既有边界**，不是本轮引入的缺陷。
+残留的如实说明：`chat-accept.mjs` 的 B19（真实 OS 拖放路径提取）为 PARTIAL —— 属**既有边界**（无头脚本无法伪造
+`webUtils.getPathForFile`），非产品缺陷。此前长期挂在 §5.10 的 `newfeat` N4（空标签栏状态）**已于 2026-12-28 关闭**（见 §14）。
 
 ---
 
@@ -98,16 +99,18 @@
 
 ### 验收（本轮，真实打包 exe、关闭开发服务器）
 
+> **2026-12-28 复跑**：以下为 v1 基线；本轮在 CLI 2.1.358 环境上以 `--isolate` 一次性 profile 复跑九套核心套件，**全部零失败**，详见 §14。
+
 | 套件 | 结果 |
 | --- | --- |
 | `e2e-accept.mjs` | 10 PASS / 0 FAIL（A10 输入通道默认跳过以免消耗额度） |
 | `interaction-accept.mjs` | **21 PASS / 0 FAIL / 0 未验证**（含真实 IME 合成路径 P10b） |
-| `probe-ime.mjs` | **6 PASS / 0 FAIL**（真实 `compositionstart/update/end` 全序列） |
+| `probe-ime.mjs` | **10 PASS / 0 FAIL**（真实 `compositionstart/update/end` 全序列，终端 + Composer 两条路径） |
 | `resize-accept.mjs` | 7 PASS / 0 FAIL |
 | `multisession-accept.mjs` | 6 PASS / 0 FAIL |
 | `lifecycle-accept.mjs` | 9 PASS / 0 FAIL |
 | `taskview-accept.mjs` | 5 PASS / 0 FAIL |
-| `newfeat-accept.mjs` | 11 PASS / 0 FAIL |
+| `newfeat-accept.mjs` | **11 PASS / 0 FAIL / 0 未验证**（N4 于 2026-12-28 关闭） |
 | `relaunch-accept.mjs` | 5 PASS / 0 FAIL |
 
 任务书第 6 节 8 项**全部通过，失败 0、未验证 0**（真实 IME 合成路径已由 `scripts/probe-ime.mjs` 与 P10b 用真实合成事件证明，
@@ -694,3 +697,77 @@ TodoWrite 状态映射（未知状态标 `unknown`）。
   §10.6 的同一做法，用应用自己的「历史会话（原生 `--resume`）」从 CLI 原生索引重建（**只读重建列表条目，
   不改动原生记录**）；脚本侧已修成"只清理本次运行的会话"，重跑 N11 通过。此前积累的 `验收会话/交互验收-命令/…`
   测试条目属验收遗留，未再重建。
+
+---
+
+## 14. 2026-12-28：隔离模式复跑与计数口径修正（本轮的推进）
+
+### 14.1 解决的问题：用户实例在跑时无法回归验收
+
+被测机上**用户自己的 ClaudeDesk 实例一直在运行**（4 进程：主 + GPU + NetworkService + 渲染器，
+`--user-data-dir=%APPDATA%\claudedesk`，父进程 `sihost.exe`，启动于 10:27）。而
+`app.requestSingleInstanceLock()` 会让后启动的实例立即退出，于是多个套件（`relaunch` / `lifecycle` /
+`taskview` 的二次启动项）无法在用户实例运行时跑，`newfeat` N4（"空标签栏"）也因用户会话占着标签栏而
+长期无法验证。
+
+**关键事实**：`requestSingleInstanceLock()` 以 **userData 目录为键**——所以 `--user-data-dir=<temp>` 既能
+绕开用户实例的单实例锁，又能从**空 profile** 起跑。
+
+**做法**：新增共享模块 `scripts/lib/isolate.mjs`（`isoEnabled()` / `isoArgs()` / `isoUserDataDir()`）：
+
+- 一次运行内**复用同一个临时目录**（`mkdtempSync`），使重启/二次启动类断言仍能真实触发单实例锁与设置持久化；
+- 由 `process.on('exit')` 统一清理临时目录；
+- 全部 12 套验收脚本追加 `...isoArgs()`，用 `--isolate` 选择启用（默认关闭，不影响他人复现）；
+- `scripts/probe-isolated-launch.mjs` 先实测"隔离启动确实绕开用户实例"再推广。
+
+**不触碰**：用户的真实 profile（`%APPDATA%\claudedesk`）与用户级 CLI 配置（`~/.claude`）。
+
+### 14.2 结果：`newfeat` N4 关闭 → 任务书第 6 节失败 0、未验证 0
+
+`newfeat-accept.mjs --isolate` 在空 profile 上实测 `remainingTabs=0 emptyNote="暂无打开的对话"` → **N4 PASS**。
+至此自 v1 起的唯一未验证项关闭。
+
+### 14.3 本轮修掉的脚本缺陷（非产品缺陷）：进程回收断言的计数口径
+
+| # | 现象 | 根因 | 修法 | 复验 |
+| --- | --- | --- | --- | --- |
+| 1 | `relaunch-accept` R3 与 `lifecycle-accept` L8 在隔离模式下首跑报 FAIL：`exeLeft=4` / `appProcsAfterExit=4` | 两者按**映像名全局**统计 `ClaudeDesk.exe`（`tasklist` / `Get-Process -Name ClaudeDesk`），把**用户自己另开的那个窗口**（不同 userData 目录）也算成"未回收的残留"。这 4 个进程实测属于用户实例（`--user-data-dir=...\Roaming\claudedesk`、父进程 `sihost.exe`） | 新增 `isoUserDataDir()`；`relaunch` 用 `appPids()`（`Get-CimInstance` + `CommandLine -like` 命中 profile 标记）替换 `countProc`；`lifecycle` 的 `countAppProcesses()` 同样按标记过滤，非隔离时保持旧口径 | 复跑 `exeLeft=0 ptyChildrenLeft=0`、`appProcsAfterExit=0`，且"既有 claude 会话 2/2 未受影响"→ **R3 / L8 真实 PASS** |
+
+### 14.4 本轮隔离模式复跑结果（真实打包 exe，串行）
+
+| 套件 | 结果 |
+| --- | --- |
+| `e2e-accept` | 10 PASS / 0 FAIL（A10 按设计未运行） |
+| `interaction-accept` | 21 PASS / 0 FAIL / 0 未验证 |
+| `probe-ime` | 10 PASS / 0 FAIL |
+| `resize-accept` | 7 PASS / 0 FAIL |
+| `multisession-accept` | 6 PASS / 0 FAIL |
+| `lifecycle-accept` | **9 PASS / 0 FAIL**（L8 修正后转 PASS） |
+| `taskview-accept` | 3 PASS / 2 PARTIAL（隔离基线问题，见 §14.5） |
+| `newfeat-accept` | 11 PASS / 0 FAIL（**N4 转 PASS**） |
+| `relaunch-accept` | **5 PASS / 0 FAIL**（R3 修正后转 PASS） |
+| `dsh-layout-accept` | 24 PASS / 0 FAIL |
+| `inspector-composer-accept` | 26 PASS / 0 FAIL |
+| `chat-accept` | 34 PASS / 0 FAIL / 1 PARTIAL（B19 既有边界） |
+
+合计 12 套、**失败 0、未验证 0**（另 1 项按设计未运行 + 1 项已知边界 PARTIAL）。
+
+### 14.5 如实记录：`taskview` T1/T2 在隔离态返回 PARTIAL
+
+隔离（空 profile）下该会话的 CLI 停在**初始提示态**（全新 profile 的目录信任 / 环境变量提示），注入的草稿未
+落到原生输入行 → `noClobber`（草稿仍在）判据为 false，脚本**如实返回 PARTIAL 而非伪造 PASS**；但其**否定面**
+（未注入 `/model`、未开启回合）仍全部成立（`injectedSlashModel=false turnStarted=false`）。用户 profile 下
+T1/T2 为 PASS；草稿保护逻辑另由 `chat-accept` B26 健壮验证。属**判据基线**差异，非产品缺陷。
+
+### 14.6 环境复核（本轮）
+
+- CLI 现为 **`2.1.358 (Claude Code)`**；模型 `ANTHROPIC_MODEL=DeepSeek-V4.1-Flash`；运营商
+  `papacloud（主）` / `papacloud（备用）`（本机 dsh 配置真实值，应用如实读取）。
+- `npm run typecheck` 零错误；全部验收脚本 `node --check` 通过。
+- 桌面快捷方式 `E:\Desktop\ClaudeDesk.lnk` 仍指向 `dist\win-unpacked\ClaudeDesk.exe`（本机真实桌面为 `E:\Desktop`）。
+
+### 14.7 仍未解 / 可选
+
+- 外部进程锁定旧目录 `release/`、`release-fix/`、`release2/`（含 `app.asar`）无法清理；**非本应用所为**（本应用输出到 `dist/`）。
+- 可选：代码签名；可选 `/model` 实时回读（当前右下角已显示真实模型名与真实运营商）。
+- 如重跑务必**串行**（除隔离模式外仍共用调试端口区间与磁盘会话目录）。

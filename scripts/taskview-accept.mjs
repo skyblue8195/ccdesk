@@ -14,6 +14,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isoArgs } from './lib/isolate.mjs'
 
 const exePath = resolve(process.argv[2] || 'release/ClaudeDesk-win-x64/ClaudeDesk.exe')
 
@@ -44,7 +45,7 @@ const record = (id, item, status, evidence) => {
 }
 
 function launch(p) {
-  const child = spawn(exePath, [...(APP_DIR ? [APP_DIR] : []), `--remote-debugging-port=${p}`, '--remote-allow-origins=*'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(exePath, [...(APP_DIR ? [APP_DIR] : []), `--remote-debugging-port=${p}`, '--remote-allow-origins=*', ...isoArgs()], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let log = ''
   child.stdout.on('data', (d) => (log += d.toString()))
   child.stderr.on('data', (d) => (log += d.toString()))
@@ -299,7 +300,7 @@ function countProcs() {
 // 7b — second launch: single instance (no second app instance / no extra window)
 try {
   const before = countProcs()
-  const second = spawn(exePath, [], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const second = spawn(exePath, [...isoArgs()], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let secondLog = ''
   second.stdout.on('data', (d) => (secondLog += d.toString()))
   second.stderr.on('data', (d) => (secondLog += d.toString()))

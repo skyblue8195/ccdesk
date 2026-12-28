@@ -12,12 +12,21 @@
  *
  * Safety: no prompt is submitted; the 对话 view is read-only; no secrets are written.
  *
- * Usage: node scripts/newfeat-accept.mjs <exePath> [--out dir] [--port n]
+ * Usage: node scripts/newfeat-accept.mjs <exePath> [--out dir] [--port n] [--isolate]
+ *
+ * `--isolate` launches the exe under a THROWAWAY profile (temp `--user-data-dir`).
+ * `app.requestSingleInstanceLock()` is keyed on that directory, so this both (a) lets
+ * the suite run while the user's own instance is up, and (b) starts with an EMPTY tab
+ * strip — which is the only way N4 (the empty-state note) can ever be judged without
+ * destroying the user's own sessions. The throwaway profile is deleted at teardown;
+ * `~/.claude` (user-level CLI config) and the user's real `%APPDATA%\claudedesk` are
+ * never touched.
  */
 import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isoArgs } from './lib/isolate.mjs'
 
 const exePath = resolve(process.argv[2] || 'release/ClaudeDesk-win-x64/ClaudeDesk.exe')
 
@@ -31,6 +40,14 @@ const outIdx = process.argv.indexOf('--out')
 const outDir = resolve(outIdx >= 0 ? process.argv[outIdx + 1] : 'docs/acceptance')
 const portArg = process.argv.indexOf('--port')
 const port = portArg >= 0 ? Number(process.argv[portArg + 1]) : 9561
+
+/**
+ * `--isolate` runs the suite on a throwaway profile (see `scripts/lib/isolate.mjs`):
+ * an empty `--user-data-dir` means (1) the single-instance lock is keyed to a different
+ * directory, so the suite can run while the user's own ClaudeDesk is open, and (2) the tab
+ * strip starts empty, so N4 (empty-state note) is actually reachable. Nothing in the user's
+ * real profile is read or written. The throwaway dir is removed at process exit.
+ */
 
 if (!existsSync(exePath)) {
   console.error('exe not found:', exePath)
@@ -48,7 +65,8 @@ const record = (id, item, status, evidence) => {
 }
 
 function launch(p) {
-  const child = spawn(exePath, [...(APP_DIR ? [APP_DIR] : []), `--remote-debugging-port=${p}`, '--remote-allow-origins=*'], {
+  const args = [...(APP_DIR ? [APP_DIR] : []), `--remote-debugging-port=${p}`, '--remote-allow-origins=*', ...isoArgs()]
+  const child = spawn(exePath, args, {
     env,
     stdio: ['ignore', 'pipe', 'pipe']
   })

@@ -31,6 +31,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isoArgs } from './lib/isolate.mjs'
 import { build } from 'esbuild'
 
 const exePath = resolve(process.argv[2] || 'dist/win-unpacked/ClaudeDesk.exe')
@@ -158,7 +159,7 @@ const uncaught = []
 function launchApp() {
   const spawnArgs = []
   if (appDir) spawnArgs.push(appDir)
-  spawnArgs.push(`--remote-debugging-port=${port}`, `--remote-allow-origins=*`)
+  spawnArgs.push(`--remote-debugging-port=${port}`, `--remote-allow-origins=*`, ...isoArgs())
   child = spawn(exePath, spawnArgs, { env, stdio: ['ignore', 'pipe', 'pipe'] })
   child.stdout.on('data', (d) => (appLog += d.toString()))
   child.stderr.on('data', (d) => (appLog += d.toString()))

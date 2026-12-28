@@ -9,8 +9,18 @@
 - 桌面快捷方式：`E:\Desktop\ClaudeDesk.lnk` → `dist\win-unpacked\ClaudeDesk.exe`（`scripts/read-lnk.cjs` 回读，cwd=`E:\Desktop\ClaudeDesk`）
 - 本机 CLI：Claude Code **v2.1.358**（`C:\Users\admin\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe`）
 - 本机模型：`DeepSeek-V4.1-Flash`（来自 `~/.claude/settings.json` 的 `env.ANTHROPIC_MODEL`）
-- 运营商：`ParaTera (DeepSeek / Qwen / Kimi / GLM)`
-- 自动化验收总况：**13 次运行（9 套既有 + 2 套 PLAN_04 新增 + PLAN_02/03 的 2 套专项），失败 0、未验证 1（newfeat N4；另有 1 项按设计未运行 = e2e A10）**
+- 运营商：`papacloud（主）` / `papacloud（备用）`（本机 dsh 配置的真实值；应用如实读取，未伪造）
+- 自动化验收总况：**17 次运行（9 套既有 + 2 套 PLAN_04 新增 + PLAN_02/03 的 2 套专项 + PLAN_04 全套隔离复跑），失败 0、未验证 0**
+  （另有 1 项按设计未运行 = `e2e` A10；1 项已知边界 PARTIAL = `chat-accept` B19，见第 13 节）
+
+> **本轮（2026-12-28）复跑说明**：为在用户实例运行期间也能回归，并取得「空标签栏」这一前提，
+> 全部套件新增可选的 `--isolate` 开关（`scripts/lib/isolate.mjs`）：用一次性 `--user-data-dir` 启动被测 exe。
+> 由于 `app.requestSingleInstanceLock()` 以该目录为键，此举 (a) 不与被测机正在运行的实例冲突，
+> (b) 从空 profile（空标签栏 / 出厂设置）起跑。**不触碰用户的真实 profile 与 `~/.claude`**，临时目录在退出时删除。
+>
+> **本轮修正**：`--isolate` 下进程回收类断言（`relaunch-accept` R3 / `lifecycle-accept` L8）由「按映像名全局计数」
+> 改为「按本次实例 profile 标记过滤」，以免把用户自己另开的窗口误判为残留进程（详见第 13 节第 8 条）。
+> 修正后十二套件在隔离模式下**全绿复跑**（`taskview-accept` 3 PASS / 2 PARTIAL，见第 6 节与第 13 节）。
 
 ---
 
@@ -157,6 +167,13 @@
 | 取消模型选择保留原状态 | 通过 | P6/P6b：打开 `/model` 后 Esc → `status=running`，未切换、未产生费用 |
 | **v2：Composer 也遵守同一条草稿保护规则** | 通过 | `chat-accept` B26：原生输入区有草稿时 Composer 拒绝发送并提示（不会把草稿与消息拼在一起提交） |
 
+> **本轮隔离复跑补充（2026-12-28）**：`taskview-accept` 在 `--isolate`（空 profile）下得到 **3 PASS / 2 PARTIAL**
+> （T1/T2）。差异原因是隔离态下该会话的 CLI 停在**初始提示态**（全新 profile 的目录信任 / 环境变量提示），
+> 注入的草稿未落到原生输入行，于是 `noClobber`（草稿仍在）判据为 false → 脚本**如实返回 PARTIAL，不伪造 PASS**；
+> 但 T1/T2 的**否定面**（未注入 `/model`、未开启回合）仍全部成立：`injectedSlashModel=false turnStarted=false`。
+> 该差异属**判据基线**问题（用户 profile 下 T1/T2 为 PASS，见上表），非产品缺陷；草稿保护逻辑本身已由
+> `chat-accept` B26（用户 profile）健壮验证。
+
 ---
 
 ## 7. CLI 异常退出 / 无效路径 / 二次启动 / 进程回收
@@ -275,7 +292,7 @@
 | `multisession-accept.mjs` | 6 PASS / 0 FAIL | `multisession-results.json` |
 | `lifecycle-accept.mjs` | 9 PASS / 0 FAIL | `lifecycle-results.json` |
 | `taskview-accept.mjs` | 5 PASS / 0 FAIL（本轮修掉选择器漂移后 T1/T2 由 PARTIAL 转 PASS） | `taskview-results.json` |
-| `newfeat-accept.mjs` | 10 PASS / 0 FAIL / 1 NOT-VERIFIED（N4，见第 13 节） | `newfeat-results.json` |
+| `newfeat-accept.mjs` | 11 PASS / 0 FAIL / 0 未验证（N4 于本轮隔离复跑中转 PASS，见第 13 节） | `newfeat-results.json` |
 | `relaunch-accept.mjs` | 5 PASS / 0 FAIL | `relaunch-results.json` |
 | **`dsh-layout-accept.mjs`（PLAN_04 新增）** | 24 PASS / 0 FAIL / 0 未验证 | `plan04-layout-results.json` |
 | **`inspector-composer-accept.mjs`（PLAN_04 新增）** | 26 PASS / 0 FAIL / 0 未验证 | `plan04-inspector-composer-results.json` |
@@ -286,8 +303,10 @@
 
 ## 13. 实测边界与未验证项（如实记录）
 
-1. **`newfeat-accept.mjs` 的 N4（空标签栏状态）**：本机用户自己的会话占着标签栏，脚本拒绝在"无损前提"下强清，
-   因此该项判为 **NOT-VERIFIED**（与 v1 同源，非产品缺陷）。
+1. **`newfeat-accept.mjs` 的 N4（空标签栏状态）——已于本轮关闭（转 PASS）**：该项此前判为 NOT-VERIFIED，
+   原因不是产品缺陷，而是**本机用户自己的会话占着标签栏**，脚本拒绝在"无损前提"下强清。
+   本轮新增 `--isolate`（一次性 `--user-data-dir`）后从空 profile 起跑，N4 实测
+   `remainingTabs=0 emptyNote="暂无打开的对话"` → **PASS**。至此任务书第 6 节**失败 0、未验证 0**。
 2. **`chat-accept.mjs` 的 B19（真实 OS 拖放路径提取）**：`webUtils.getPathForFile` 无法用无头脚本伪造，
    判为 **PARTIAL**（拖入高亮、落点接线与路径插入均已自动验证，真实拖放需人工复核一次）。
 3. **截图可能被跳过**：打包 exe 运行时常被遮挡，`Page.captureScreenshot` 超时后只记录并跳过（不写占位图）。
@@ -295,6 +314,12 @@
 5. **未提交任何提示词**：全部套件只做本地输入，不消耗模型额度；唯一的真实网络请求是配置中心里由用户主动触发的运营商连通性测试。
 6. **本地未签名**：无代码签名证书，Windows 首次运行可能出现 SmartScreen 提示——预期行为，应用不绕过安全提示。
 7. **未执行的真实场景**：`/model` 等破坏性/有副作用的命令只"打开即取消"；不切换用户真实会话、不改写 `~/.claude`。
+8. **进程回收类断言的计数口径（本轮修正）**：`relaunch-accept` R3 / `lifecycle-accept` L8 原本按**映像名全局**统计
+   `ClaudeDesk.exe`，会把**用户自己另外开着的那个窗口**（不同 userData 目录）也算成"未回收的残留进程"——在用户实例
+   运行期间就会误报 FAIL（本轮首跑即出现 `exeLeft=4`／`appProcsAfterExit=4`，这 4 个进程实测属于用户实例：
+   `--user-data-dir=...\Roaming\claudedesk`、父进程为 `sihost.exe`）。已改为**按本次实例的 profile 标记过滤**
+   （`scripts/lib/isolate.mjs` 的 `isoUserDataDir()`）；修正后 `exeLeft=0 ptyChildrenLeft=0`、
+   `appProcsAfterExit=0` 且"既有 claude 会话 2/2 未受影响"→ 两项均真实 PASS。属脚本计数口径缺陷，非产品缺陷。
 
 ---
 

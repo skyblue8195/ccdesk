@@ -28,6 +28,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isoArgs, isoUserDataDir } from './lib/isolate.mjs'
 
 const exePath = resolve(process.argv[2] || 'release/ClaudeDesk-win-x64/ClaudeDesk.exe')
 const outIdx = process.argv.indexOf('--out')
@@ -75,18 +76,25 @@ function listClaudeProcesses() {
   }
 }
 
+/**
+ * Count app processes belonging to THIS suite's instance.
+ *
+ * `Get-Process -Name ClaudeDesk` counts every ClaudeDesk window on the machine,
+ * including a separate one the user may have open (different userData dir) — that
+ * would be misreported as an unreclaimed leftover. Under `--isolate` we scope to
+ * the throwaway profile marker in the command line; otherwise we keep the old
+ * image-name count.
+ */
 function countAppProcesses() {
+  const marker = isoUserDataDir()
+  const ps = marker
+    ? `Get-CimInstance Win32_Process -Filter "Name='ClaudeDesk.exe'" | Where-Object { $_.CommandLine -like '*${marker}*' } | Measure-Object | Select-Object -ExpandProperty Count`
+    : `(Get-Process -Name ClaudeDesk -ErrorAction SilentlyContinue | Measure-Object).Count`
   try {
-    const out = execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        "(Get-Process -Name ClaudeDesk -ErrorAction SilentlyContinue | Measure-Object).Count"
-      ],
-      { encoding: 'utf8', windowsHide: true }
-    )
+    const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+      encoding: 'utf8',
+      windowsHide: true
+    })
     return Number(out.trim()) || 0
   } catch {
     return 0
@@ -134,8 +142,8 @@ async function launchApp(withCdp = true) {
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
   const args = withCdp
-    ? [...(appDir ? [appDir] : []), `--remote-debugging-port=${port}`, '--remote-allow-origins=*']
-    : [...(appDir ? [appDir] : [])]
+    ? [...(appDir ? [appDir] : []), `--remote-debugging-port=${port}`, '--remote-allow-origins=*', ...isoArgs()]
+    : [...(appDir ? [appDir] : []), ...isoArgs()]
   const child = spawn(exePath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let log = ''
   child.stdout.on('data', (d) => (log += d.toString()))
