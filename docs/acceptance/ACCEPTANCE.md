@@ -10,8 +10,10 @@
 - 本机 CLI：Claude Code **v2.1.358**（`C:\Users\admin\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe`）
 - 本机模型：`DeepSeek-V4.1-Flash`（来自 `~/.claude/settings.json` 的 `env.ANTHROPIC_MODEL`）
 - 运营商：`papacloud（主）` / `papacloud（备用）`（本机 dsh 配置的真实值；应用如实读取，未伪造）
-- 自动化验收总况：**17 次运行（9 套既有 + 2 套 PLAN_04 新增 + PLAN_02/03 的 2 套专项 + PLAN_04 全套隔离复跑），失败 0、未验证 0**
+- 自动化验收总况：**21 次运行（9 套既有 + 2 套 PLAN_04 新增 + PLAN_02/03 的 2 套专项 + PLAN_04 全套隔离复跑 + 3 套对便携版产物的复跑 + 5 次修正后单套复跑），失败 0、未验证 0**
   （另有 1 项按设计未运行 = `e2e` A10；1 项已知边界 PARTIAL = `chat-accept` B19，见第 13 节）
+- **发行产物一致性（本轮新增）**：`win-unpacked` / 便携版 / 安装包三者内 `app.asar` SHA-256 完全相同
+  （`edc31a20…4f2501`），即用户双击的文件与已通过全部验收的交付为同一份代码，详见第 12.1 节
 
 > **本轮（2026-12-28）复跑说明**：为在用户实例运行期间也能回归，并取得「空标签栏」这一前提，
 > 全部套件新增可选的 `--isolate` 开关（`scripts/lib/isolate.mjs`）：用一次性 `--user-data-dir` 启动被测 exe。
@@ -208,6 +210,7 @@
 | 日志不含参数字段（输入正文/终端全文/环境变量/令牌） | 通过 | 应用日志只记结构化事件；`relaunch-accept` `logHasNoSecrets=true` |
 | **v2：界面与日志整体零密钥泄露（正文 + 全部 HTML 属性值 + 日志扫描）** | 通过 | `inspector-composer-accept` B18：`uiHit=false logHit=false`；`inspector-accept` B19–B21 同结论（含 MCP `env`/`args` 与 URL 查询串的正向断言） |
 | 发行包不含凭据或用户历史 | 通过 | 打包只含桌面外壳（`asar` 内只有 `out/` 与 `package.json`）；不捆绑 `~/.claude`、账号或 CLI 本体 |
+| **三种发行产物代码一致（本轮新增）** | 通过 | `win-unpacked/resources/app.asar`、`ClaudeDesk-Portable-0.2.0-x64.exe` 内 `resources\app.asar`、`ClaudeDesk-Setup-0.2.0-x64.exe` 内 `resources\app.asar` 三者 SHA-256 **完全相同**（`edc31a20…4f2501`）——即用户双击的安装包/便携版与已通过全部验收的 `win-unpacked` 交付**同一份代码** |
 
 > 截图说明（如实记录）：打包 exe 运行时窗口常被系统遮挡，`Page.captureScreenshot` 会超时。
 > 按既有规则，超时只做**记录并跳过**（`[WARN] screenshot ... not captured`），不写占位图、不中止套件；
@@ -302,6 +305,22 @@
 | `chat-accept.mjs`（PLAN_02 专项，本轮打包 exe 复跑） | 34 PASS / 0 FAIL / 1 PARTIAL（B19，见第 13 节） | `plan02-chat-results.json` |
 | `inspector-accept.mjs`（PLAN_03 专项，本轮打包 exe 复跑） | 49 PASS / 0 FAIL / 0 未验证 | `plan03-inspector-results.json` |
 
+### 12.1 对"用户真正双击的那个文件"的补充验收（本轮新增）
+
+此前全部套件跑的是 `dist/win-unpacked/ClaudeDesk.exe`（展开目录），而用户实际双击的是**便携版 / 安装包**。
+本轮改用交付产物本身作为被测对象复跑三套代表套件（隔离模式，从空 profile 起跑）：
+
+| 被测产物 | 套件 | 结果 | 结果文件 |
+| --- | --- | --- | --- |
+| `dist/ClaudeDesk-Portable-0.2.0-x64.exe` | `resize-accept.mjs`（7 项布局/缩放） | 7 PASS / 0 FAIL | `resize-results.json`（`exePath` 记为便携版） |
+| `dist/ClaudeDesk-Portable-0.2.0-x64.exe` | `e2e-accept.mjs`（10 项端到端） | 10 PASS / 0 FAIL / 1 NOT-RUN（A10 默认跳过） | `acceptance-results.json`（含**真实模型名 `DeepSeek-V4.1-Flash`** 断言） |
+| `dist/ClaudeDesk-Portable-0.2.0-x64.exe` | `dsh-layout-accept.mjs`（24 项四区布局） | 24 PASS / 0 FAIL / 0 未验证 | `plan04-layout-results.json`（L0 显式记录 `exe=…ClaudeDesk-Portable-0.2.0-x64.exe`） |
+
+- 便携版外层是自解压包装器会**转交** `--user-data-dir` / 调试端口参数（`probe-isolated-launch` 实测 `launched: true`、userData 隔离生效、版本 0.2.0）。
+- 由此产生的外层包装器存活问题（杀掉包装器会留下内层 Electron 进程）已**在共享模块集中修复**：
+  `scripts/lib/isolate.mjs` 按本次实例的 profile 标记（`--user-data-dir=<temp>`）回收被测进程，任何套件只要走 `--isolate` 即自动清理，只会命中本次运行、绝不误伤用户自己开的窗口。三套复跑后 `TEMP` 下**零残留 profile、零残留被测进程**。
+- 安装包（NSIS）自身未做 GUI 静默安装（会与用户既有实例/自启动项交互，且 Git Bash 会破坏 NSIS 参数）；改为**非破坏性校验 payload**：`7za` 列出条目确认含 `ClaudeDesk.exe`、`resources\app.asar`、`resources\elevate.exe`、`locales` 等，并比对 `app.asar` 哈希与 `win-unpacked` 一致（见第 8 节）。
+
 ---
 
 ## 13. 实测边界与未验证项（如实记录）
@@ -323,6 +342,9 @@
    `--user-data-dir=...\Roaming\claudedesk`、父进程为 `sihost.exe`）。已改为**按本次实例的 profile 标记过滤**
    （`scripts/lib/isolate.mjs` 的 `isoUserDataDir()`）；修正后 `exeLeft=0 ptyChildrenLeft=0`、
    `appProcsAfterExit=0` 且"既有 claude 会话 2/2 未受影响"→ 两项均真实 PASS。属脚本计数口径缺陷，非产品缺陷。
+9. **安装包（NSIS）未做 GUI 静默安装**：用户机上已有实例与快捷方式，静默安装会改动系统状态（快捷方式/自启动项），
+   故未执行真实安装流程；改为**非破坏性校验**：`7za` 列出条目 + `app.asar` 哈希与 `win-unpacked` 比对（一致）。
+   便携版则已作为**被测对象**真实启动并通过三套套件（见第 12.1 节）。
 
 ---
 

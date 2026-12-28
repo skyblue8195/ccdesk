@@ -5,7 +5,9 @@
 
 最后更新：2026-12-28（本轮：新增套件 `--isolate` 一次性 profile 机制——**关闭自 v1 起的唯一未验证项 newfeat N4**；
 取消"用户实例在跑就无法验收"的限制；**修正进程回收类断言的计数口径**（原按映像名全局计数会把用户自己另开的窗口误判为残留）；
-在 CLI 2.1.358 环境上以真实打包 exe 于隔离模式下**全绿复跑十二套核心验收**——失败 0、未验证 0）
+在 CLI 2.1.358 环境上以真实打包 exe 于隔离模式下**全绿复跑十二套核心验收**——失败 0、未验证 0。
+**并补上最后一段覆盖盲区**：改用**便携版 exe**（用户真正双击的文件）作被测对象复跑三套代表套件（7/0、10/0、24/0），
+修复隔离回收的统一实现使便携版/安装包运行自清理，`7za` 校验安装包 payload 三种产物 `app.asar` **SHA-256 完全一致**）
 
 ---
 
@@ -771,3 +773,56 @@ T1/T2 为 PASS；草稿保护逻辑另由 `chat-accept` B26 健壮验证。属**
 - 外部进程锁定旧目录 `release/`、`release-fix/`、`release2/`（含 `app.asar`）无法清理；**非本应用所为**（本应用输出到 `dist/`）。
 - 可选：代码签名；可选 `/model` 实时回读（当前右下角已显示真实模型名与真实运营商）。
 - 如重跑务必**串行**（除隔离模式外仍共用调试端口区间与磁盘会话目录）。
+
+---
+
+## 15. 2026-12-28：对「用户真正的双击目标」补充验收（本轮推进）
+
+### 15.1 发现并关闭的覆盖盲区
+
+到此为止**全部**验收套件跑的都是 `dist/win-unpacked/ClaudeDesk.exe`（展开目录里的主程序），
+而用户实际双击的是 **便携版 `ClaudeDesk-Portable-0.2.0-x64.exe`** 或 **安装包 `ClaudeDesk-Setup-0.2.0-x64.exe`**。
+这是"交付可用"标准里的最后一段没被真实运行覆盖的路径。本轮把它补上。
+
+### 15.2 便携版作为被测对象（真实启动 + 三套代表套件）
+
+| 套件 | 结果 | 说明 |
+| --- | --- | --- |
+| `resize-accept` | 7 PASS / 0 FAIL | `exePath` 记为便携版 |
+| `e2e-accept` | 10 PASS / 0 FAIL / 1 NOT-RUN | 含右下角真实模型名 `DeepSeek-V4.1-Flash` 断言 |
+| `dsh-layout-accept` | 24 PASS / 0 FAIL | L0 显式记录 `exe=…Portable-0.2.0-x64.exe` |
+
+- 便携版外层自解压包装器确实**转交** `--user-data-dir` 与调试端口（`probe-isolated-launch`：`launched: true`、隔离 userData 生效、版本 0.2.0），
+  因此隔离模式与全部断言对便携版同样成立。
+
+### 15.3 本轮修掉的真实脚本缺陷
+
+| # | 现象 | 根因 | 修复 | 复验 |
+| --- | --- | --- | --- | --- |
+| 1 | 便携版跑完 `TEMP` 下残留临时 profile 与内层 Electron 进程 | 杀掉的是外层包装器句柄，内层 app 存活 | `scripts/lib/isolate.mjs` 统一 `reapIsolated()`，按本次实例 profile 标记回收，任何走 `--isolate` 的套件自动清理；`probe-isolated-launch.mjs` 改为复用同一 helper | 重跑探针"temp profile left behind"警告消失；三套便携版复跑后**零残留 profile、零残留被测进程** |
+| 2 | `npm run build:win` 会写到 `release/`，与文档里记的 `--config.directories.output=dist` 不一致 | `electron-builder.yml` 的 `directories.output` 仍是 `release` | 改为 `output: dist` 并加注释 | 无需重打包（本轮产物已由 CLI 显式覆盖为 `dist/`）；配置与文档自此一致 |
+
+### 15.4 安装包（NSIS）的验证方式
+
+真实 GUI 静默安装会改动系统状态（写快捷方式、可能触发自启动项），且 Git Bash 会破坏 NSIS 的 `/S`、`/D=` 参数
+（实测被拆成 `S:/` 并吞掉反斜杠）。因此**不做**破坏性安装，改为**非破坏性 payload 校验**：
+
+- `7za l` 确认包内条目完整：`ClaudeDesk.exe`、`resources\app.asar`、`resources\elevate.exe`、`locales\`、`resources\app.asar.unpacked\node_modules\node-pty\…`，共 **250 文件 / 39 目录**。
+- 提取包内 `resources\app.asar` 与 `dist/win-unpacked/resources/app.asar` 比对：**SHA-256 完全相同**。
+
+### 15.5 三产物一致性（本轮新增的硬证据）
+
+| 产物 | `app.asar` SHA-256 |
+| --- | --- |
+| `dist/win-unpacked/resources/app.asar` | `edc31a205c3249a80ca20d7e79bb265d06e2472d498191747c50e2f0ec4f2501` |
+| `dist/ClaudeDesk-Portable-0.2.0-x64.exe` → `resources\app.asar` | `edc31a20…4f2501`（同） |
+| `dist/ClaudeDesk-Setup-0.2.0-x64.exe` → `resources\app.asar` | `edc31a20…4f2501`（同） |
+
+→ 用户双击的任意一种产物，与已通过 **12 套核心 + 1 套专项** 验收的代码是**同一份字节**。
+
+### 15.6 环境复核与收尾
+
+- 运行中的 4 个 `ClaudeDesk.exe` 属**用户自己的实例**（`--user-data-dir=…\Roaming\claudedesk`，父进程 `sihost.exe`），
+  指向当前交付的 `dist\win-unpacked\ClaudeDesk.exe`；本轮未触碰。
+- 三种产物均**未签名**（与任务书"不安装证书/不绕过安全提示"一致；签名仍为可选）。
+- 本轮结束：`TEMP` 下**零残留**临时 profile、**零残留**被测进程；`npm run typecheck` 零错误。
