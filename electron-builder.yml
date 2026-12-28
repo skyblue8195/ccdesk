@@ -3,7 +3,11 @@ productName: ClaudeDesk
 copyright: "ClaudeDesk - local shell for Claude Code CLI"
 
 directories:
-  output: release
+  # Keep the npm script and the documented CLI command pointing at the SAME
+  # output directory. Handover/README document
+  # `electron-builder --win --x64 --config.directories.output=dist`, so an
+  # un-overridden `npm run build:win` must not silently write somewhere else.
+  output: dist
   buildResources: build
 
 # node-pty 1.1.0 is an N-API (ABI-stable) module that ships complete
